@@ -74,7 +74,9 @@ document.addEventListener('DOMContentLoaded', () => {
           ${doc.files.map((file) => `
             <div class="document-file-action">
               ${isExcelFile(file)
-                ? `<button type="button" class="excel-preview-button" data-preview-file="${Number(file.id)}">Переглянути Excel</button>`
+                ? (file.preview_file_path
+                  ? `<button type="button" class="excel-preview-button" data-preview-file="${Number(file.id)}">Переглянути Excel</button>`
+                  : '<span>PDF-попередній перегляд не завантажено</span>')
                 : `<a href="${escapeHtml(file.file_path)}" target="_blank" rel="noopener">${escapeHtml(file.original_name)}</a>`}
               <a class="document-download-button" href="/api/document-files/${Number(file.id)}/download" download="${escapeHtml(file.original_name)}">Скачати</a>
             </div>`).join('')}
@@ -107,7 +109,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <h3>${escapeHtml(documentTitle || 'Документ')}</h3>
           <a class="document-download-button" href="/api/document-files/${Number(file.id)}/download" download="${escapeHtml(file.original_name)}">Скачати Excel</a>
         </div>
-        <div class="excel-preview-status" role="status">Підготовка попереднього перегляду...</div>
+        <div class="excel-preview-status" role="status">${file.preview_file_path ? 'Завантаження попереднього перегляду...' : 'PDF-попередній перегляд не завантажено.'}</div>
         <iframe
           class="excel-preview-frame"
           title="Попередній перегляд ${escapeHtml(file.original_name)}"
@@ -122,6 +124,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const status = modal.querySelector('.excel-preview-status');
     document.body.appendChild(modal);
 
+    if (!file.preview_file_path) return;
     frame.src = `/api/document-files/${encodeURIComponent(file.id)}/preview`;
     frame.addEventListener('load', () => {
       status.hidden = true;

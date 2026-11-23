@@ -20,13 +20,19 @@ document.addEventListener('DOMContentLoaded', () => {
   let editingFolderId = null;
   let folders = [];
   const documentFileAccept = '.pdf,.xls,.xlsx,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const previewFileAccept = '.pdf,application/pdf';
 
   function escapeHtml(str) {
     return String(str).replace(/[&<>"']/g, (s) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[s]));
   }
 
   function openModal(edit = false) {
-    if (!edit) renderFolderOptions('');
+    if (!edit) {
+      renderFolderOptions('');
+      editingId = null;
+      filesContainer.innerHTML = '';
+      filesContainer.appendChild(createNewFileRow());
+    }
     modal.hidden = false;
     modal.classList.add('active');
     modalTitle.textContent = edit ? 'Редагувати документ' : 'Додати документ';
@@ -37,7 +43,36 @@ document.addEventListener('DOMContentLoaded', () => {
     modal.classList.remove('active');
     form.reset();
     editingId = null;
-    filesContainer.innerHTML = `<label>Файл PDF або Excel\n<input type="file" name="files" accept="${documentFileAccept}"></label>`;
+    filesContainer.innerHTML = '';
+    filesContainer.appendChild(createNewFileRow());
+  }
+
+  function isExcelFileName(fileName) {
+    return /\.(xls|xlsx)$/i.test(fileName || '');
+  }
+
+  function createNewFileRow() {
+    const row = document.createElement('div');
+    row.className = 'document-upload-row';
+    row.innerHTML = `
+      <label>Файл PDF або Excel
+        <input type="file" name="files" accept="${documentFileAccept}">
+      </label>
+      <label class="preview-file-label" hidden>PDF для попереднього перегляду Excel (обов’язково для Excel)
+        <input type="file" name="previewFiles" accept="${previewFileAccept}" disabled>
+      </label>
+    `;
+    const fileInput = row.querySelector('input[name="files"]');
+    const previewLabel = row.querySelector('.preview-file-label');
+    const previewInput = row.querySelector('input[name="previewFiles"]');
+    fileInput.addEventListener('change', () => {
+      const needsPreview = isExcelFileName(fileInput.files[0]?.name);
+      previewLabel.hidden = !needsPreview;
+      previewInput.disabled = !needsPreview;
+      previewInput.required = needsPreview;
+      if (!needsPreview) previewInput.value = '';
+    });
+    return row;
   }
 
   function openFolderModal(folder = null) {
@@ -95,9 +130,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   addFileBtn.addEventListener('click', () => {
-    const label = document.createElement('label');
-    label.innerHTML = `Файл PDF або Excel\n<input type="file" name="files" accept="${documentFileAccept}">`;
-    filesContainer.appendChild(label);
+    filesContainer.appendChild(createNewFileRow());
   });
 
   cancelBtn.addEventListener('click', closeModal);
@@ -159,18 +192,32 @@ document.addEventListener('DOMContentLoaded', () => {
     existing.innerHTML = '<strong>Існуючі файли</strong>';
     doc.files.forEach((f) => {
       const row = document.createElement('div');
-      row.style.display = 'flex';
-      row.style.justifyContent = 'space-between';
-      row.style.alignItems = 'center';
-      row.style.gap = '0.5rem';
-      row.innerHTML = `<a href="${escapeHtml(f.file_path)}" target="_blank" rel="noopener">${escapeHtml(f.original_name)}</a> <label style="margin-left:0.5rem"><input type="checkbox" name="deleteFile" value="${f.id}"> Видалити</label>`;
+      row.className = 'existing-document-file';
+      row.style.margin = '0.75rem 0';
+      row.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+          <a href="${escapeHtml(f.file_path)}" target="_blank" rel="noopener">${escapeHtml(f.original_name)}</a>
+          <label><input type="checkbox" name="deleteFile" value="${Number(f.id)}"> Видалити</label>
+        </div>
+        ${isExcelFileName(f.original_name) ? `
+          <div>${f.preview_file_path
+            ? `PDF для перегляду: <a href="${escapeHtml(f.preview_file_path)}" target="_blank" rel="noopener">${escapeHtml(f.preview_original_name || 'відкрити')}</a>`
+            : 'PDF для попереднього перегляду не додано'}</div>
+          <label>Завантажити або замінити PDF попереднього перегляду
+            <input type="file" name="previewFiles" accept="${previewFileAccept}" data-preview-for-existing="${Number(f.id)}">
+          </label>
+        ` : ''}
+      `;
+      const deleteCheckbox = row.querySelector('input[name="deleteFile"]');
+      const previewInput = row.querySelector('input[data-preview-for-existing]');
+      deleteCheckbox.addEventListener('change', () => {
+        if (previewInput) previewInput.disabled = deleteCheckbox.checked;
+      });
       existing.appendChild(row);
     });
     filesContainer.innerHTML = '';
     filesContainer.appendChild(existing);
-    const newInputLabel = document.createElement('label');
-    newInputLabel.innerHTML = `Додати файл PDF або Excel\n<input type="file" name="files" accept="${documentFileAccept}">`;
-    filesContainer.appendChild(newInputLabel);
+    filesContainer.appendChild(createNewFileRow());
     openModal(true);
   }
 
@@ -225,11 +272,33 @@ document.addEventListener('DOMContentLoaded', () => {
     fd.append('folderId', folderSelect.value);
     const deletes = Array.from(form.querySelectorAll('input[name="deleteFile"]:checked')).map((i) => Number(i.value));
     if (deletes.length) fd.append('deleteFileIds', JSON.stringify(deletes));
-    const fileInputs = Array.from(form.querySelectorAll('input[type="file"][name="files"]'));
-    fileInputs.forEach((inp) => {
-      if (inp.files && inp.files[0]) fd.append('files', inp.files[0]);
-    });
+    let newFileIndex = 0;
+    for (const row of filesContainer.querySelectorAll('.document-upload-row')) {
+      const fileInput = row.querySelector('input[name="files"]');
+      const file = fileInput.files[0];
+      if (!file) continue;
 
+      fd.append('files', file);
+      const previewInput = row.querySelector('input[name="previewFiles"]');
+      const previewFile = previewInput.files[0];
+      if (isExcelFileName(file.name) && !previewFile) {
+        return alert('Для кожного Excel-файлу додайте PDF для попереднього перегляду.');
+      }
+      if (previewFile) {
+        fd.append('previewFiles', previewFile);
+        fd.append('previewFor', `new:${newFileIndex}`);
+      }
+      newFileIndex += 1;
+    }
+
+    for (const input of filesContainer.querySelectorAll('input[data-preview-for-existing]')) {
+      if (input.disabled || !input.files[0]) continue;
+      fd.append('previewFiles', input.files[0]);
+      fd.append('previewFor', `existing:${input.dataset.previewForExisting}`);
+    }
+
+    const saveButton = form.querySelector('button[type="submit"]');
+    saveButton.disabled = true;
     try {
       const res = editingId
         ? await fetch(`/api/documents/${editingId}`, { method: 'PUT', body: fd })
@@ -244,6 +313,8 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     } catch (err) {
       alert('Помилка мережі');
+    } finally {
+      saveButton.disabled = false;
     }
   });
 

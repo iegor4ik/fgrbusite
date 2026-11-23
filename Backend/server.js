@@ -6,11 +6,6 @@ const dotenv = require('dotenv');
 const path = require('path');
 const fs = require('fs');
 const sanitizeHtml = require('sanitize-html');
-const crypto = require('crypto');
-const { execFile } = require('child_process');
-const { promisify } = require('util');
-
-const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
@@ -113,6 +108,13 @@ const uploadDocs = multer({
   storage,
   fileFilter: (req, file, cb) => {
     const extension = path.extname(file.originalname).toLowerCase();
+    if (file.fieldname === 'previewFiles') {
+      if (extension !== '.pdf' || file.mimetype !== 'application/pdf') {
+        return cb(new Error('Для попереднього перегляду Excel завантажте PDF-файл.'));
+      }
+      return cb(null, true);
+    }
+
     const allowedMimeTypes = {
       '.pdf': ['application/pdf'],
       '.xls': ['application/vnd.ms-excel', 'application/octet-stream'],
@@ -125,6 +127,17 @@ const uploadDocs = multer({
   },
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB per file
 });
+const uploadDocumentFiles = uploadDocs.fields([
+  { name: 'files', maxCount: 20 },
+  { name: 'previewFiles', maxCount: 20 },
+]);
+
+function handleDocumentFileUpload(req, res, next) {
+  uploadDocumentFiles(req, res, (error) => {
+    if (error) return res.status(400).json({ message: error.message });
+    next();
+  });
+}
 
 const uploadPdf = multer({
   storage,
@@ -159,6 +172,7 @@ function buildDocumentRow(row) {
     files: (row.files || []).map((file) => ({
       ...file,
       original_name: normalizeStoredText(file.original_name),
+      preview_original_name: normalizeStoredText(file.preview_original_name),
     })),
   };
 }
@@ -327,8 +341,12 @@ async function ensureSchema() {
     document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     file_path TEXT NOT NULL,
     original_name TEXT NOT NULL,
+    preview_file_path TEXT,
+    preview_original_name TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   );`);
+  await pool.query('ALTER TABLE document_files ADD COLUMN IF NOT EXISTS preview_file_path TEXT;');
+  await pool.query('ALTER TABLE document_files ADD COLUMN IF NOT EXISTS preview_original_name TEXT;');
 
   await pool.query(`CREATE TABLE IF NOT EXISTS competitions (
     id SERIAL PRIMARY KEY,
@@ -572,7 +590,7 @@ async function cleanupUploadedFiles(filePaths) {
         EXISTS (SELECT 1 FROM news WHERE cover_image = $1 OR position($1 in content) > 0)
         OR EXISTS (SELECT 1 FROM gallery_albums WHERE cover_image = $1)
         OR EXISTS (SELECT 1 FROM gallery_photos WHERE image_path = $1)
-        OR EXISTS (SELECT 1 FROM document_files WHERE file_path = $1)
+        OR EXISTS (SELECT 1 FROM document_files WHERE file_path = $1 OR preview_file_path = $1)
         OR EXISTS (SELECT 1 FROM regions WHERE photo = $1 OR banner = $1 OR president_photo = $1)
         OR EXISTS (
           SELECT 1 FROM clubs_dyussh club,
@@ -1335,7 +1353,7 @@ app.get('/api/documents', async (req, res) => {
     const folderFilter = hasFolderFilter ? 'WHERE d.folder_id = $1 AND d.category = (SELECT category FROM document_folders WHERE id = $1)' : '';
     const result = await pool.query(
       `SELECT d.id, d.title, d.category, d.folder_id, d.created_at, d.updated_at,
-        COALESCE(json_agg(json_build_object('id', f.id, 'file_path', f.file_path, 'original_name', f.original_name) ORDER BY f.id) FILTER (WHERE f.id IS NOT NULL), '[]') AS files
+        COALESCE(json_agg(json_build_object('id', f.id, 'file_path', f.file_path, 'original_name', f.original_name, 'preview_file_path', f.preview_file_path, 'preview_original_name', f.preview_original_name) ORDER BY f.id) FILTER (WHERE f.id IS NOT NULL), '[]') AS files
        FROM documents d
        LEFT JOIN document_files f ON f.document_id = d.id
        ${folderFilter}
@@ -1352,13 +1370,14 @@ app.get('/api/documents', async (req, res) => {
 
 async function getDocumentFileRow(fileId) {
   const result = await pool.query(
-    'SELECT id, file_path, original_name FROM document_files WHERE id = $1',
+    'SELECT id, file_path, original_name, preview_file_path, preview_original_name FROM document_files WHERE id = $1',
     [fileId]
   );
   if (!result.rows[0]) return null;
   return {
     ...result.rows[0],
     original_name: normalizeStoredText(result.rows[0].original_name),
+    preview_original_name: normalizeStoredText(result.rows[0].preview_original_name),
   };
 }
 
@@ -1366,64 +1385,32 @@ function isExcelFileName(fileName) {
   return /\.(xls|xlsx)$/i.test(fileName || '');
 }
 
-async function convertExcelToPdf(fileId, fileRow) {
-  if (!fileRow.file_path?.startsWith('/uploads/documents/')) {
-    throw new Error('Файл документа має некоректний шлях.');
+function getPreviewUploadAssignments(req) {
+  const previewFiles = req.files?.previewFiles || [];
+  const previewFor = Array.isArray(req.body.previewFor)
+    ? req.body.previewFor
+    : typeof req.body.previewFor === 'string' ? [req.body.previewFor] : [];
+  if (previewFiles.length !== previewFor.length) {
+    return { assignments: null, error: 'Для PDF предпросмотра не указан Excel-файл.' };
   }
 
-  const sourcePath = path.resolve(resolveUploadPath(fileRow.file_path));
-  const documentsRoot = path.resolve(DOCUMENTS_ROOT);
-  if (!sourcePath.startsWith(`${documentsRoot}${path.sep}`) || !fs.existsSync(sourcePath)) {
-    throw new Error('Файл документа не знайдено.');
+  const assignments = [];
+  const targets = new Set();
+  for (let index = 0; index < previewFiles.length; index += 1) {
+    const target = previewFor[index];
+    const match = /^(new):(0|[1-9]\d*)$|^(existing):([1-9]\d*)$/.exec(target || '');
+    if (!match) return { assignments: null, error: 'Некорректная связь Excel-файла с PDF.' };
+
+    const key = match[1] ? `new:${match[2]}` : `existing:${match[4]}`;
+    if (targets.has(key)) return { assignments: null, error: 'Для Excel указан более чем один PDF.' };
+    targets.add(key);
+    assignments.push({
+      key,
+      file: previewFiles[index],
+    });
   }
 
-  const sourceInfo = fs.statSync(sourcePath);
-  const fileHash = crypto
-    .createHash('sha256')
-    .update(`${fileId}:${sourceInfo.size}:${sourceInfo.mtimeMs}:${fileRow.original_name}`)
-    .digest('hex');
-  const previewRoot = path.join(UPLOAD_ROOT, 'document-previews');
-  fs.mkdirSync(previewRoot, { recursive: true });
-  const previewPath = path.join(previewRoot, `${fileHash}.pdf`);
-  if (fs.existsSync(previewPath)) return previewPath;
-
-  const sourceContainerPath = `/data/uploads/documents/${path.basename(sourcePath)}`;
-  const outputContainerRoot = `/data/document-previews/${fileHash}`;
-  await execFileAsync('docker', ['exec', 'fgrbu_excel_preview', 'mkdir', '-p', outputContainerRoot], { timeout: 15_000 });
-
-  try {
-    await execFileAsync(
-      'docker',
-      [
-        'exec',
-        'fgrbu_excel_preview',
-        'libreoffice',
-        '--headless',
-        '--nologo',
-        '--nodefault',
-        '--nolockcheck',
-        '--nofirststartwizard',
-        `-env:UserInstallation=file:///tmp/lo-profile-${fileHash}`,
-        '--convert-to',
-        'pdf',
-        '--outdir',
-        outputContainerRoot,
-        sourceContainerPath,
-      ],
-      { timeout: 120_000, maxBuffer: 1024 * 1024 }
-    );
-  } catch (error) {
-    const message = error.stderr?.trim() || error.message || 'Не вдалося конвертувати Excel-файл.';
-    throw new Error(`Помилка LibreOffice: ${message}`);
-  }
-
-  const outputDirectory = path.join(previewRoot, fileHash);
-  if (!fs.existsSync(outputDirectory)) throw new Error('LibreOffice не створив PDF-файл.');
-  const generatedPdf = fs.readdirSync(outputDirectory).find((fileName) => fileName.toLowerCase().endsWith('.pdf'));
-  if (!generatedPdf) throw new Error('LibreOffice не створив PDF-файл.');
-  fs.renameSync(path.join(outputDirectory, generatedPdf), previewPath);
-  fs.rmSync(outputDirectory, { recursive: true, force: true });
-  return previewPath;
+  return { assignments, error: null };
 }
 
 app.get('/api/document-files/:id/preview', async (req, res) => {
@@ -1438,9 +1425,17 @@ app.get('/api/document-files/:id/preview', async (req, res) => {
     if (!isExcelFileName(fileRow.original_name)) {
       return res.status(400).json({ message: 'Попередній перегляд доступний лише для Excel-файлів.' });
     }
+    if (!fileRow.preview_file_path?.startsWith('/uploads/documents/')) {
+      return res.status(404).json({ message: 'Для цього Excel-файлу PDF-попередній перегляд не завантажено.' });
+    }
 
-    const previewPath = await convertExcelToPdf(fileId, fileRow);
-    const previewName = normalizeStoredText(fileRow.original_name).replace(/\.(xls|xlsx)$/i, '.pdf');
+    const previewPath = path.resolve(resolveUploadPath(fileRow.preview_file_path));
+    const documentsRoot = path.resolve(DOCUMENTS_ROOT);
+    if (!previewPath.startsWith(`${documentsRoot}${path.sep}`) || !fs.existsSync(previewPath)) {
+      return res.status(404).json({ message: 'PDF-файл попереднього перегляду не знайдено.' });
+    }
+
+    const previewName = fileRow.preview_original_name || normalizeStoredText(fileRow.original_name).replace(/\.(xls|xlsx)$/i, '.pdf');
     const asciiPreviewName = previewName.replace(/[^A-Za-z0-9_.-]/g, '_');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Cache-Control', 'private, max-age=3600');
@@ -1451,12 +1446,7 @@ app.get('/api/document-files/:id/preview', async (req, res) => {
     res.sendFile(previewPath);
   } catch (error) {
     console.error('Не вдалося створити попередній перегляд Excel-файлу:', error);
-    const unavailable = /docker|container|spawn|ENOENT/i.test(error.message || '');
-    res.status(unavailable ? 503 : 422).json({
-      message: unavailable
-        ? 'Сервіс попереднього перегляду тимчасово недоступний.'
-        : error.message || 'Не вдалося конвертувати Excel-файл.',
-    });
+    res.status(500).json({ message: 'Не вдалося відкрити PDF-попередній перегляд.' });
   }
 });
 
@@ -1497,7 +1487,7 @@ app.get('/api/documents/:id', async (req, res) => {
     const { id } = req.params;
     const result = await pool.query(
       `SELECT d.id, d.title, d.category, d.folder_id, d.created_at, d.updated_at,
-        COALESCE(json_agg(json_build_object('id', f.id, 'file_path', f.file_path, 'original_name', f.original_name) ORDER BY f.id) FILTER (WHERE f.id IS NOT NULL), '[]') AS files
+        COALESCE(json_agg(json_build_object('id', f.id, 'file_path', f.file_path, 'original_name', f.original_name, 'preview_file_path', f.preview_file_path, 'preview_original_name', f.preview_original_name) ORDER BY f.id) FILTER (WHERE f.id IS NOT NULL), '[]') AS files
        FROM documents d
        LEFT JOIN document_files f ON f.document_id = d.id
        WHERE d.id = $1
@@ -1512,13 +1502,30 @@ app.get('/api/documents/:id', async (req, res) => {
   }
 });
 
-app.post('/api/documents', uploadDocs.array('files', 20), async (req, res) => {
+app.post('/api/documents', handleDocumentFileUpload, async (req, res) => {
   try {
     const { title, category, folderId } = req.body;
     if (!title || !category) return res.status(400).json({ message: 'Заповніть заголовок та категорію.' });
     if (!DOCUMENT_CATEGORIES.has(category)) return res.status(400).json({ message: 'Оберіть коректну категорію документа.' });
-    const files = req.files || [];
+    const files = req.files?.files || [];
     if (!files.length) return res.status(400).json({ message: 'Додайте хоча б один PDF або Excel файл.' });
+
+    const { assignments, error } = getPreviewUploadAssignments(req);
+    if (error) return res.status(400).json({ message: error });
+    const previewByNewIndex = new Map();
+    for (const assignment of assignments) {
+      if (!assignment.key.startsWith('new:')) {
+        return res.status(400).json({ message: 'PDF попереднього перегляду можна прив’язати лише до завантажуваного Excel.' });
+      }
+      const fileIndex = Number(assignment.key.slice(4));
+      if (!files[fileIndex] || !isExcelFileName(files[fileIndex].originalname)) {
+        return res.status(400).json({ message: 'PDF попереднього перегляду можна додати лише для Excel-файлу.' });
+      }
+      previewByNewIndex.set(fileIndex, assignment.file);
+    }
+    if (files.some((file, index) => isExcelFileName(file.originalname) && !previewByNewIndex.has(index))) {
+      return res.status(400).json({ message: 'Для кожного Excel-файлу завантажте PDF для попереднього перегляду.' });
+    }
 
     const normalizedFolderId = folderId ? Number(folderId) : null;
     if (normalizedFolderId !== null && (!Number.isInteger(normalizedFolderId) || normalizedFolderId <= 0)) {
@@ -1533,9 +1540,14 @@ app.post('/api/documents', uploadDocs.array('files', 20), async (req, res) => {
       [sanitizeText(title), sanitizeText(category), normalizedFolderId]
     );
     const doc = insertDoc.rows[0];
-    const insertPromises = files.map((file) => {
+    const insertPromises = files.map((file, index) => {
+      const previewFile = previewByNewIndex.get(index);
       const filePath = `/uploads/documents/${file.filename}`;
-      return pool.query('INSERT INTO document_files (document_id, file_path, original_name) VALUES ($1, $2, $3) RETURNING id, file_path, original_name', [doc.id, filePath, file.originalname]);
+      const previewFilePath = previewFile ? `/uploads/documents/${previewFile.filename}` : null;
+      return pool.query(
+        'INSERT INTO document_files (document_id, file_path, original_name, preview_file_path, preview_original_name) VALUES ($1, $2, $3, $4, $5) RETURNING id, file_path, original_name, preview_file_path, preview_original_name',
+        [doc.id, filePath, file.originalname, previewFilePath, previewFile?.originalname || null]
+      );
     });
     const inserted = await Promise.all(insertPromises);
     doc.files = inserted.map((r) => r.rows[0]);
@@ -1546,12 +1558,53 @@ app.post('/api/documents', uploadDocs.array('files', 20), async (req, res) => {
   }
 });
 
-app.put('/api/documents/:id', uploadDocs.array('files', 20), async (req, res) => {
+app.put('/api/documents/:id', handleDocumentFileUpload, async (req, res) => {
   try {
     const { id } = req.params;
     const { title, category, folderId, deleteFileIds } = req.body;
     const current = await pool.query('SELECT id, title, category, folder_id FROM documents WHERE id = $1', [id]);
     if (!current.rows.length) return res.status(404).json({ message: 'Документ не знайдено.' });
+
+    const files = req.files?.files || [];
+    const { assignments, error } = getPreviewUploadAssignments(req);
+    if (error) return res.status(400).json({ message: error });
+
+    let toDelete = [];
+    if (deleteFileIds) {
+      try {
+        toDelete = typeof deleteFileIds === 'string' ? JSON.parse(deleteFileIds) : deleteFileIds;
+      } catch (e) {
+        toDelete = String(deleteFileIds).split(',').map((v) => Number(v)).filter(Boolean);
+      }
+    }
+    const deletedFileIds = new Set(Array.isArray(toDelete) ? toDelete.map(Number) : []);
+    const currentFilesResult = await pool.query(
+      'SELECT id, original_name, preview_file_path FROM document_files WHERE document_id = $1',
+      [id]
+    );
+    const currentFilesById = new Map(currentFilesResult.rows.map((file) => [Number(file.id), file]));
+    const previewByNewIndex = new Map();
+    const previewsForExistingFiles = [];
+    for (const assignment of assignments) {
+      if (assignment.key.startsWith('new:')) {
+        const fileIndex = Number(assignment.key.slice(4));
+        if (!files[fileIndex] || !isExcelFileName(files[fileIndex].originalname)) {
+          return res.status(400).json({ message: 'PDF попереднього перегляду можна додати лише для Excel-файлу.' });
+        }
+        previewByNewIndex.set(fileIndex, assignment.file);
+        continue;
+      }
+
+      const fileId = Number(assignment.key.slice('existing:'.length));
+      const existingFile = currentFilesById.get(fileId);
+      if (!existingFile || deletedFileIds.has(fileId) || !isExcelFileName(existingFile.original_name)) {
+        return res.status(400).json({ message: 'Оберіть існуючий Excel-файл для PDF-попереднього перегляду.' });
+      }
+      previewsForExistingFiles.push({ fileId, file: assignment.file, previousPath: existingFile.preview_file_path });
+    }
+    if (files.some((file, index) => isExcelFileName(file.originalname) && !previewByNewIndex.has(index))) {
+      return res.status(400).json({ message: 'Для кожного нового Excel-файлу завантажте PDF для попереднього перегляду.' });
+    }
 
     const safeTitle = title?.trim() ? sanitizeText(title) : current.rows[0].title;
     const safeCategory = category?.trim() ? sanitizeText(category) : current.rows[0].category;
@@ -1568,35 +1621,44 @@ app.put('/api/documents/:id', uploadDocs.array('files', 20), async (req, res) =>
     }
     await pool.query('UPDATE documents SET title = $1, category = $2, folder_id = $3, updated_at = now() WHERE id = $4', [safeTitle, safeCategory, normalizedFolderId, id]);
 
-    // Handle deletion of individual files (expects JSON array or comma-separated ids)
-    let toDelete = [];
-    if (deleteFileIds) {
-      try {
-        toDelete = typeof deleteFileIds === 'string' ? JSON.parse(deleteFileIds) : deleteFileIds;
-      } catch (e) {
-        toDelete = String(deleteFileIds).split(',').map((v) => Number(v)).filter(Boolean);
-      }
-    }
     if (Array.isArray(toDelete) && toDelete.length) {
-      const delRows = await pool.query('SELECT id, file_path FROM document_files WHERE id = ANY($1::int[])', [toDelete]);
-      await pool.query('DELETE FROM document_files WHERE id = ANY($1::int[])', [toDelete]);
-      await cleanupUploadedFiles(delRows.rows.map((row) => row.file_path));
+      const delRows = await pool.query(
+        'SELECT id, file_path, preview_file_path FROM document_files WHERE document_id = $1 AND id = ANY($2::int[])',
+        [id, toDelete]
+      );
+      await pool.query('DELETE FROM document_files WHERE document_id = $1 AND id = ANY($2::int[])', [id, toDelete]);
+      await cleanupUploadedFiles(delRows.rows.flatMap((row) => [row.file_path, row.preview_file_path]));
     }
 
-    // Add new uploaded files
-    const files = req.files || [];
+    const replacedPreviewPaths = [];
+    for (const assignment of previewsForExistingFiles) {
+      const previewFilePath = `/uploads/documents/${assignment.file.filename}`;
+      await pool.query(
+        'UPDATE document_files SET preview_file_path = $1, preview_original_name = $2 WHERE id = $3 AND document_id = $4',
+        [previewFilePath, assignment.file.originalname, assignment.fileId, id]
+      );
+      if (assignment.previousPath && assignment.previousPath !== previewFilePath) {
+        replacedPreviewPaths.push(assignment.previousPath);
+      }
+    }
+    await cleanupUploadedFiles(replacedPreviewPaths);
+
     if (files.length) {
-      const insertPromises = files.map((file) => {
+      const insertPromises = files.map((file, index) => {
         const filePath = `/uploads/documents/${file.filename}`;
-        return pool.query('INSERT INTO document_files (document_id, file_path, original_name) VALUES ($1, $2, $3) RETURNING id, file_path, original_name', [id, filePath, file.originalname]);
+        const previewFile = previewByNewIndex.get(index);
+        const previewFilePath = previewFile ? `/uploads/documents/${previewFile.filename}` : null;
+        return pool.query(
+          'INSERT INTO document_files (document_id, file_path, original_name, preview_file_path, preview_original_name) VALUES ($1, $2, $3, $4, $5) RETURNING id, file_path, original_name, preview_file_path, preview_original_name',
+          [id, filePath, file.originalname, previewFilePath, previewFile?.originalname || null]
+        );
       });
       await Promise.all(insertPromises);
     }
 
-    // Return updated document
     const updated = await pool.query(
       `SELECT d.id, d.title, d.category, d.folder_id, d.created_at, d.updated_at,
-        COALESCE(json_agg(json_build_object('id', f.id, 'file_path', f.file_path, 'original_name', f.original_name) ORDER BY f.id) FILTER (WHERE f.id IS NOT NULL), '[]') AS files
+        COALESCE(json_agg(json_build_object('id', f.id, 'file_path', f.file_path, 'original_name', f.original_name, 'preview_file_path', f.preview_file_path, 'preview_original_name', f.preview_original_name) ORDER BY f.id) FILTER (WHERE f.id IS NOT NULL), '[]') AS files
        FROM documents d
        LEFT JOIN document_files f ON f.document_id = d.id
        WHERE d.id = $1
@@ -1612,10 +1674,10 @@ app.put('/api/documents/:id', uploadDocs.array('files', 20), async (req, res) =>
 app.delete('/api/documents/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const filesResult = await pool.query('SELECT file_path FROM document_files WHERE document_id = $1', [id]);
+    const filesResult = await pool.query('SELECT id, file_path, preview_file_path FROM document_files WHERE document_id = $1', [id]);
     await pool.query('DELETE FROM document_files WHERE document_id = $1', [id]);
     await pool.query('DELETE FROM documents WHERE id = $1', [id]);
-    await cleanupUploadedFiles(filesResult.rows.map((row) => row.file_path));
+    await cleanupUploadedFiles(filesResult.rows.flatMap((row) => [row.file_path, row.preview_file_path]));
     res.status(204).send();
   } catch (error) {
     console.error(error);
