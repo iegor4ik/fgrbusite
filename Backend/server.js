@@ -6,11 +6,19 @@ const dotenv = require('dotenv');
 const path = require('path');
 const fs = require('fs');
 const sanitizeHtml = require('sanitize-html');
+const slugify = require('slugify');
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+const configuredSiteUrl = process.env.PUBLIC_SITE_URL
+  ? new URL(process.env.PUBLIC_SITE_URL)
+  : null;
+if (configuredSiteUrl && !['http:', 'https:'].includes(configuredSiteUrl.protocol)) {
+  throw new Error('PUBLIC_SITE_URL must use HTTP or HTTPS.');
+}
+const PUBLIC_SITE_URL = configuredSiteUrl ? configuredSiteUrl.origin : null;
 const UPLOAD_ROOT = path.join(__dirname, '..', 'uploads');
 const NEWS_UPLOAD_ROOT = path.join(UPLOAD_ROOT, 'news');
 const GALLERY_COVERS_ROOT = path.join(UPLOAD_ROOT, 'gallery', 'covers');
@@ -493,7 +501,129 @@ function buildNewsRow(row) {
   return {
     ...row,
     cover_image: row.cover_image,
+    ...(Object.prototype.hasOwnProperty.call(row, 'content')
+      ? { content: sanitizeContent(row.content || '') }
+      : {}),
+    slug: getNewsSlug(row.title),
+    url: getNewsPath(row.id, row.title),
   };
+}
+
+const NEWS_SITE_NAME = 'Федерація греко-римської боротьби України';
+
+function getNewsSlug(title) {
+  return slugify(title || '', { lower: true, strict: true, locale: 'uk' }) || 'news';
+}
+
+function getNewsPath(id, title) {
+  return `/news/${id}/${getNewsSlug(title)}`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character]);
+}
+
+function escapeXml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&apos;',
+  })[character]);
+}
+
+function getSiteUrl(req) {
+  return PUBLIC_SITE_URL || `${req.protocol}://${req.get('host')}`;
+}
+
+function getNewsPlainText(content) {
+  return sanitizeHtml(content || '', { allowedTags: [], allowedAttributes: {} })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function renderNewsArticlePage(article, canonicalUrl, siteUrl) {
+  const plainText = getNewsPlainText(article.content);
+  const description = article.short_description || plainText.slice(0, 200);
+  const publishedAt = new Date(article.news_date).toISOString();
+  const updatedAt = new Date(article.updated_at || article.news_date).toISOString();
+  const imageUrl = article.cover_image ? new URL(article.cover_image, `${siteUrl}/`).href : '';
+  const structuredData = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'NewsArticle',
+    headline: article.title,
+    description,
+    image: imageUrl ? [imageUrl] : undefined,
+    datePublished: publishedAt,
+    dateModified: updatedAt,
+    articleSection: article.category,
+    inLanguage: 'uk-UA',
+    mainEntityOfPage: canonicalUrl,
+    author: { '@type': 'Organization', name: NEWS_SITE_NAME },
+    publisher: { '@type': 'Organization', name: NEWS_SITE_NAME },
+  }).replace(/</g, '\\u003c');
+  const safeContent = sanitizeContent(article.content || '');
+  const formattedDate = new Date(article.news_date).toLocaleDateString('uk-UA', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Europe/Kyiv',
+  });
+
+  return `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(article.title)} — ${NEWS_SITE_NAME}</title>
+  <meta name="description" content="${escapeHtml(description)}" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="${escapeHtml(article.title)}" />
+  <meta property="og:description" content="${escapeHtml(description)}" />
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:site_name" content="${NEWS_SITE_NAME}" />
+  <meta property="og:locale" content="uk_UA" />
+  ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : ''}
+  <link rel="stylesheet" href="/CSS/style.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script type="application/ld+json">${structuredData}</script>
+</head>
+<body>
+  <header class="news-article-header">
+    <div class="container">
+      <a href="/news.html" aria-label="Повернутися до новин">${NEWS_SITE_NAME}</a>
+    </div>
+  </header>
+  <main class="news-article-page">
+    <div class="container">
+      <nav class="news-article-breadcrumb" aria-label="Навігація">
+        <a href="/news.html">← Усі новини</a>
+      </nav>
+      <article class="news-article">
+        ${imageUrl ? `<img class="news-article-cover" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(article.title)}" />` : ''}
+        <div class="news-article-content">
+          <span class="news-article-category">${escapeHtml(article.category)}</span>
+          <h1>${escapeHtml(article.title)}</h1>
+          <p class="news-article-summary">${escapeHtml(description)}</p>
+          <time class="news-article-date" datetime="${publishedAt}">${formattedDate}</time>
+          <div class="news-article-body">${safeContent}</div>
+        </div>
+      </article>
+    </div>
+  </main>
+</body>
+</html>`;
 }
 
 function buildGalleryAlbumRow(row) {
@@ -1015,9 +1145,15 @@ app.put(
 
 app.get('/api/news', async (req, res) => {
   try {
+    const columns = req.query.summary === '1'
+      ? 'id, title, category, cover_image, short_description, news_date, created_at, updated_at'
+      : 'id, title, category, cover_image, short_description, content, news_date, created_at, updated_at';
     const result = await pool.query(
-      'SELECT id, title, category, cover_image, short_description, content, news_date, created_at, updated_at FROM news ORDER BY news_date DESC, id DESC'
+      `SELECT ${columns} FROM news ORDER BY news_date DESC, id DESC`
     );
+    if (req.query.summary === '1') {
+      res.set('Cache-Control', 'public, max-age=60');
+    }
     res.json(result.rows.map(buildNewsRow));
   } catch (error) {
     console.error(error);
@@ -2523,6 +2659,74 @@ app.delete('/api/calendar/events/:id', async (req, res) => {
     res.status(500).json({ message: 'Не вдалося видалити подію.' });
   }
 });
+
+app.get('/robots.txt', (req, res) => {
+  const siteUrl = getSiteUrl(req);
+  res.type('text/plain').send(`User-agent: *
+Allow: /
+Sitemap: ${siteUrl}/sitemap.xml
+`);
+});
+
+app.get('/sitemap.xml', async (req, res) => {
+  try {
+    const siteUrl = getSiteUrl(req);
+    const result = await pool.query(
+      'SELECT id, title, news_date, updated_at FROM news ORDER BY news_date DESC, id DESC'
+    );
+    const urls = result.rows.map((article) => {
+      const location = `${siteUrl}${getNewsPath(article.id, article.title)}`;
+      const lastModified = new Date(article.updated_at || article.news_date).toISOString();
+      return `  <url><loc>${escapeXml(location)}</loc><lastmod>${lastModified}</lastmod></url>`;
+    });
+
+    res
+      .type('application/xml')
+      .set('Cache-Control', 'public, max-age=300')
+      .send(`<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls.join('\n')}
+</urlset>`);
+  } catch (error) {
+    console.error(error);
+    res.status(500).type('text/plain').send('Не вдалося створити sitemap.');
+  }
+});
+
+async function serveNewsArticle(req, res) {
+  try {
+    if (!/^\d+$/.test(req.params.id)) {
+      return res.status(404).type('text/plain').send('Новину не знайдено.');
+    }
+
+    const result = await pool.query(
+      'SELECT id, title, category, cover_image, short_description, content, news_date, created_at, updated_at FROM news WHERE id = $1',
+      [req.params.id]
+    );
+    if (!result.rows.length) {
+      return res.status(404).type('text/plain').send('Новину не знайдено.');
+    }
+
+    const article = result.rows[0];
+    const canonicalPath = getNewsPath(article.id, article.title);
+    if (req.path !== canonicalPath) {
+      return res.redirect(301, canonicalPath);
+    }
+
+    const siteUrl = getSiteUrl(req);
+    const canonicalUrl = `${siteUrl}${canonicalPath}`;
+    res
+      .set('Cache-Control', 'public, max-age=60')
+      .type('html')
+      .send(renderNewsArticlePage(article, canonicalUrl, siteUrl));
+  } catch (error) {
+    console.error(error);
+    res.status(500).type('text/plain').send('Не вдалося завантажити новину.');
+  }
+}
+
+app.get('/news/:id', serveNewsArticle);
+app.get('/news/:id/:slug', serveNewsArticle);
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Маршрут не знайдено.' });

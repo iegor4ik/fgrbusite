@@ -9,6 +9,8 @@ const modalContent = document.getElementById('modalContent');
 let newsItems = [];
 let activeCategory = 'Усі новини';
 let activeSearch = '';
+let modalRequestId = 0;
+const pageTitle = document.title;
 
 function formatDate(value) {
   const date = new Date(value);
@@ -16,16 +18,31 @@ function formatDate(value) {
     day: '2-digit',
     month: 'long',
     year: 'numeric',
+    timeZone: 'Europe/Kyiv',
   });
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character]);
 }
 
 async function loadNews() {
   try {
-    const response = await fetch(`${API_BASE}/news`);
+    const response = await fetch(`${API_BASE}/news?summary=1`);
+    if (!response.ok) {
+      throw new Error(`News request failed with status ${response.status}`);
+    }
     const data = await response.json();
     newsItems = Array.isArray(data) ? data : [];
     renderNews();
   } catch (error) {
+    console.error('Не вдалося завантажити новини:', error);
     newsGrid.innerHTML = `
       <div class="empty-state">
         <h3>Помилка завантаження новин</h3>
@@ -63,15 +80,15 @@ function renderNews() {
     .map((item) => `
       <article class="news-card">
         <div class="news-card-media">
-          <img src="${item.cover_image}" alt="${item.title}" loading="lazy" />
-          <span class="news-card-badge">${item.category}</span>
+          <img src="${escapeHtml(item.cover_image)}" alt="${escapeHtml(item.title)}" loading="lazy" />
+          <span class="news-card-badge">${escapeHtml(item.category)}</span>
         </div>
         <div class="news-card-body">
-          <h3>${item.title}</h3>
-          <p>${item.short_description}</p>
+          <h3>${escapeHtml(item.title)}</h3>
+          <p>${escapeHtml(item.short_description)}</p>
           <div class="news-card-meta">
             <time datetime="${item.news_date}">${formatDate(item.news_date)}</time>
-            <button class="read-btn" type="button" data-id="${item.id}">Читати більше</button>
+            <a class="read-btn" href="${escapeHtml(item.url)}" data-id="${Number(item.id)}">Читати більше</a>
           </div>
         </div>
       </article>
@@ -87,26 +104,55 @@ function setActiveCategory(category) {
   renderNews();
 }
 
-function openModal(item) {
+async function openModal(item) {
   if (!item) return;
+  const requestId = ++modalRequestId;
   const image = item.cover_image || '';
 
   modalContent.querySelector('.modal-category').textContent = item.category;
   modalContent.querySelector('#modalTitle').textContent = item.title;
   modalContent.querySelector('#modalDate').textContent = formatDate(item.news_date);
-  modalContent.querySelector('#modalText').innerHTML = item.content;
+  modalContent.querySelector('#modalDate').dateTime = item.news_date;
+  modalContent.querySelector('#modalText').textContent = 'Завантаження статті…';
   modalContent.parentElement.querySelector('.modal-image').src = image;
   modalContent.parentElement.querySelector('.modal-image').alt = item.title;
 
   newsModal.classList.add('active');
   newsModal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
+  document.title = `${item.title} — ${pageTitle}`;
+
+  try {
+    const response = await fetch(`${API_BASE}/news/${encodeURIComponent(item.id)}`);
+    if (!response.ok) {
+      throw new Error(`Article request failed with status ${response.status}`);
+    }
+    const article = await response.json();
+    if (requestId === modalRequestId) {
+      modalContent.querySelector('#modalText').innerHTML = article.content;
+    }
+  } catch (error) {
+    if (requestId === modalRequestId) {
+      console.error('Не вдалося завантажити статтю:', error);
+      modalContent.querySelector('#modalText').textContent = 'Не вдалося завантажити статтю. Спробуйте відкрити її ще раз.';
+    }
+  }
 }
 
-function closeModal() {
+function hideModal() {
+  modalRequestId += 1;
   newsModal.classList.remove('active');
   newsModal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  document.title = pageTitle;
+}
+
+function closeModal() {
+  if (/\/news\/\d+(?:\/[^/]+)?\/?$/i.test(window.location.pathname)) {
+    window.history.back();
+    return;
+  }
+  hideModal();
 }
 
 categoryButtons.forEach((button) => {
@@ -121,10 +167,13 @@ searchInput.addEventListener('input', (event) => {
 });
 
 newsGrid.addEventListener('click', (event) => {
-  const button = event.target.closest('.read-btn');
-  if (!button) return;
-  const id = Number(button.dataset.id);
+  const link = event.target.closest('.read-btn');
+  if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const id = Number(link.dataset.id);
   const item = newsItems.find((news) => news.id === id);
+  if (!item) return;
+  event.preventDefault();
+  window.history.pushState({ newsId: id }, '', link.href);
   openModal(item);
 });
 
@@ -138,6 +187,20 @@ newsModal.addEventListener('click', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && newsModal.classList.contains('active')) {
     closeModal();
+  }
+});
+
+window.addEventListener('popstate', () => {
+  const match = window.location.pathname.match(/\/news\/(\d+)(?:\/[^/]+)?\/?$/i);
+  if (!match) {
+    hideModal();
+    return;
+  }
+  const item = newsItems.find((news) => news.id === Number(match[1]));
+  if (item) {
+    openModal(item);
+  } else {
+    window.location.reload();
   }
 });
 
