@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./CSS/style.css" />
+  <link rel="stylesheet" href="/CSS/style.css" />
   <script>
     // Prevent theme flash - apply theme before page renders
     (function() {
@@ -22,8 +22,8 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="icon" href="./assets/icons/fgrb-logo-m.png" sizes="32x32" />
-  <link rel="apple-touch-icon" href="./assets/icons/fgrb-logo-m.png" />
+  <link rel="icon" href="/assets/icons/fgrb-logo-m.png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/assets/icons/fgrb-logo-m.png" />
 </head>
 <body>
   <header class="site-header">
@@ -34,16 +34,16 @@
         <span class="bar"></span>
         <span class="bar"></span>
       </button>
-      <a href="index.html" class="brand-logo" aria-label="Логотип Федерації">
-        <img src="assets\icons\fgrb-logo-m.png" alt="Логотип Федерації греко-римської боротьби України" class="resp-img-placeholder">
+      <a href="/index.html" class="brand-logo" aria-label="Логотип Федерації">
+        <img src="/assets/icons/fgrb-logo-m.png" alt="Логотип Федерації греко-римської боротьби України" class="resp-img-placeholder">
       </a>
       <nav class="desktop-nav">
-        <a href="federation.html">Федерація</a>
-        <a href="calendar.html">Календар</a>
-        <a href="news.html">Новини</a>
-        <a href="gallery.html">Галерея</a>
-        <a href="nationalteam.html">Збірна</a>
-        <a href="documents.html">Документи</a>
+        <a href="/federation.html">Федерація</a>
+        <a href="/calendar.html">Календар</a>
+        <a href="/news.html">Новини</a>
+        <a href="/gallery.html">Галерея</a>
+        <a href="/nationalteam.html">Збірна</a>
+        <a href="/documents.html">Документи</a>
       </nav>
       <div class="brand-text">
         <p class="brand-subtitle">Офіційний сайт</p>
@@ -53,20 +53,20 @@
 
     <nav class="mobile-menu" id="mobileMenu" aria-hidden="true">
       <ul>
-        <li><a href="index.html">Головна</a></li>
-        <li><a href="federation.html">Федерація</a></li>
-        <li><a href="calendar.html">Календар</a></li>
-        <li><a href="news.html">Новини</a></li>
-        <li><a href="gallery.html">Галерея</a></li>
-        <li><a href="nationalteam.html">Збірна</a></li>
-        <li><a href="documents.html">Документи</a></li>
+        <li><a href="/index.html">Головна</a></li>
+        <li><a href="/federation.html">Федерація</a></li>
+        <li><a href="/calendar.html">Календар</a></li>
+        <li><a href="/news.html">Новини</a></li>
+        <li><a href="/gallery.html">Галерея</a></li>
+        <li><a href="/nationalteam.html">Збірна</a></li>
+        <li><a href="/documents.html">Документи</a></li>
       </ul>
     </nav>
   </header>
 
   <main class="main-content">
     <div class="container">
-      <a href="calendar.html" class="back-link">← Назад до календаря</a>
+      <a href="/calendar.html" class="back-link">← Назад до календаря</a>
 
       <article id="competitionDetails" class="competition-details">
         <div class="competition-header">
@@ -87,6 +87,11 @@
         <section class="competition-description">
           <h2>Опис</h2>
           <div id="compDescription" class="description-content"></div>
+        </section>
+
+        <section id="relatedNewsSection" class="related-news-section hidden">
+          <h2>Пов’язані новини</h2>
+          <div id="relatedNewsGrid" class="competition-related-news-grid"></div>
         </section>
 
         <section id="weightCategoriesSection" class="weight-categories-section hidden">
@@ -119,14 +124,13 @@
         <p>© 2026 Федерація греко-римської боротьби України. Всі права захищені.</p>
       </div>
     </div>
-    <a href="login.html" class="dev-login-link">Вхід для розробника</a>
   </footer>
 
   <button class="theme-toggle" id="themeToggle" aria-label="Перемкнути тему">
     <span class="theme-icon">🌙</span>
   </button>
 
-  <script src="./JS/main.js" defer></script>
-  <script src="./JS/competition_details.js" defer></script>
+  <script src="/JS/main.js" defer></script>
+  <script src="/JS/competition_details.js" defer></script>
 </body>
 </html>

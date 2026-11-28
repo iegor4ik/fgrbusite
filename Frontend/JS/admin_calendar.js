@@ -16,6 +16,10 @@ const coverPreview = document.getElementById('coverPreview');
 const coverInput = document.getElementById('coverInput');
 const weightCategoriesList = document.getElementById('weightCategoriesList');
 const addWeightBtn = document.getElementById('addWeightBtn');
+const relatedNewsSelect = document.getElementById('relatedNewsSelect');
+const addRelatedNewsBtn = document.getElementById('addRelatedNewsBtn');
+const relatedNewsList = document.getElementById('relatedNewsList');
+const relatedNewsEmpty = document.getElementById('relatedNewsEmpty');
 const cancelCompetitionBtn = document.getElementById('cancelCompetitionBtn');
 const searchInput = document.getElementById('searchCompetitions');
 
@@ -69,6 +73,8 @@ const deleteYearBtn = document.getElementById('deleteYearBtn');
 let competitions = [];
 let activeEditId = null;
 let weightCategories = [];
+let availableNews = [];
+let relatedNews = [];
 
 function formatDate(value) {
   if (!value) return '';
@@ -106,6 +112,8 @@ function setFormValues(item = null) {
   formTitle.textContent = item ? 'Редагувати змагання' : 'Нове змагання';
 
   weightCategories = item ? (item.weight_categories || []).map(w => ({ ...w })) : [];
+  relatedNews = item ? (item.related_news || []).map(news => ({ ...news })) : [];
+  renderRelatedNews();
   renderWeightCategories();
   competitionFormPanel.classList.remove('hidden');
 }
@@ -117,6 +125,8 @@ function hideForm() {
   coverPreview.style.display = 'none';
   activeEditId = null;
   weightCategories = [];
+  relatedNews = [];
+  renderRelatedNews();
   renderWeightCategories();
 }
 
@@ -139,6 +149,62 @@ function renderWeightCategories() {
       renderWeightCategories();
     });
   });
+}
+
+function renderRelatedNewsOptions() {
+  relatedNewsSelect.innerHTML = '<option value="">Оберіть новину</option>';
+  relatedNewsSelect.disabled = availableNews.length === 0;
+  availableNews
+    .filter((news) => !relatedNews.some((selected) => selected.id === news.id))
+    .forEach((news) => {
+      const option = document.createElement('option');
+      option.value = String(news.id);
+      option.textContent = news.title;
+      relatedNewsSelect.append(option);
+    });
+  if (!availableNews.length) {
+    relatedNewsSelect.innerHTML = '<option value="">Новини не завантажено</option>';
+  }
+}
+
+function renderRelatedNews() {
+  relatedNewsList.innerHTML = '';
+  relatedNewsEmpty.classList.toggle('hidden', relatedNews.length > 0);
+
+  relatedNews.forEach((news) => {
+    const card = document.createElement('article');
+    card.className = 'related-news-admin-card';
+
+    const image = document.createElement('img');
+    image.src = news.cover_image || '';
+    image.alt = '';
+
+    const title = document.createElement('strong');
+    title.textContent = news.title;
+
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'remove-weight-btn';
+    removeButton.dataset.newsId = String(news.id);
+    removeButton.textContent = 'Видалити';
+
+    card.append(image, title, removeButton);
+    relatedNewsList.append(card);
+  });
+  renderRelatedNewsOptions();
+}
+
+async function loadRelatedNewsOptions() {
+  try {
+    const response = await fetch(`${API_BASE}/news?summary=1`);
+    if (!response.ok) throw new Error('Failed to load news');
+    availableNews = await response.json();
+    renderRelatedNewsOptions();
+  } catch (error) {
+    console.error('Error loading news for competition links:', error);
+    relatedNewsSelect.disabled = true;
+    relatedNewsSelect.innerHTML = '<option value="">Не вдалося завантажити новини</option>';
+  }
 }
 
 function setPanelVisibility(panelToShow) {
@@ -363,6 +429,7 @@ async function saveCompetition(event) {
   formData.append('event_date', new Date(event_date).toISOString());
   formData.append('description', description);
   formData.append('weight_categories', JSON.stringify(formWeights));
+  formData.append('related_news_ids', JSON.stringify(relatedNews.map((news) => news.id)));
 
   // Collect deleted weight IDs if editing
   if (activeEditId) {
@@ -408,6 +475,21 @@ addWeightBtn.addEventListener('click', (e) => {
   e.preventDefault();
   weightCategories.push({ weight_name: '', bracket_link: '' });
   renderWeightCategories();
+});
+
+addRelatedNewsBtn.addEventListener('click', () => {
+  const selectedId = Number(relatedNewsSelect.value);
+  const news = availableNews.find((item) => item.id === selectedId);
+  if (!news || relatedNews.some((item) => item.id === news.id)) return;
+  relatedNews.push(news);
+  renderRelatedNews();
+});
+
+relatedNewsList.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-news-id]');
+  if (!button) return;
+  relatedNews = relatedNews.filter((news) => String(news.id) !== button.dataset.newsId);
+  renderRelatedNews();
 });
 
 competitionForm.addEventListener('submit', saveCompetition);
@@ -775,6 +857,7 @@ eventResultsList.addEventListener('click', async (e) => {
 
 // Initial load
 loadCompetitions();
+loadRelatedNewsOptions();
 loadCalendarYears().then(() => loadCalendarEvents()).catch((error) => {
   console.error('Error initializing calendar admin:', error);
 });

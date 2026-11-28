@@ -300,6 +300,20 @@
               </label>
             </div>
 
+            <section class="related-news-admin-section">
+              <h4>Пов’язані новини</h4>
+              <p class="section-note">Оберіть одну або кілька новин, які будуть показані на сторінці змагання.</p>
+              <div class="related-news-admin-picker">
+                <label for="relatedNewsSelect">Новина</label>
+                <select id="relatedNewsSelect">
+                  <option value="">Завантаження новин...</option>
+                </select>
+                <button type="button" id="addRelatedNewsBtn" class="secondary-btn">+ Додати новину</button>
+              </div>
+              <div id="relatedNewsList" class="related-news-admin-list"></div>
+              <p id="relatedNewsEmpty" class="section-note">Пов’язані новини не додано.</p>
+            </section>
+
             <div class="weight-categories-section">
               <h4>Вагові категорії</h4>
               <div id="weightCategoriesList" class="weight-categories-list"></div>

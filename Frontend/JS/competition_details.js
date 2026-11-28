@@ -10,12 +10,24 @@ const compStatus = document.getElementById('compStatus');
 const compCity = document.getElementById('compCity');
 const compDate = document.getElementById('compDate');
 const compDescription = document.getElementById('compDescription');
+const relatedNewsSection = document.getElementById('relatedNewsSection');
+const relatedNewsGrid = document.getElementById('relatedNewsGrid');
 const weightCategoriesSection = document.getElementById('weightCategoriesSection');
 const weightCategoriesList = document.getElementById('weightCategoriesList');
 
 function getIdFromUrl() {
   const params = new URLSearchParams(window.location.search);
-  return params.get('id');
+  return params.get('id') || window.location.pathname.match(/^\/competitions\/(\d+)(?:\/|$)/)?.[1] || null;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character]);
 }
 
 function formatDate(dateStr) {
@@ -76,6 +88,26 @@ function renderWeightCategories(weights) {
     .join('');
 }
 
+function renderRelatedNews(newsItems) {
+  if (!newsItems || !newsItems.length) {
+    relatedNewsSection.classList.add('hidden');
+    return;
+  }
+
+  relatedNewsSection.classList.remove('hidden');
+  relatedNewsGrid.innerHTML = newsItems
+    .map((news) => `
+      <a class="competition-related-news-card" href="${escapeHtml(news.url)}">
+        <img src="${escapeHtml(news.cover_image)}" alt="" loading="lazy" />
+        <span class="competition-related-news-copy">
+          <strong>${escapeHtml(news.title)}</strong>
+          <span>${escapeHtml(news.short_description || '')}</span>
+        </span>
+      </a>
+    `)
+    .join('');
+}
+
 function renderCompetition(competition) {
   loadingState.classList.add('hidden');
   competitionDetails.classList.remove('hidden');
@@ -90,6 +122,7 @@ function renderCompetition(competition) {
   compDate.textContent = formatDate(competition.event_date);
   compDescription.innerHTML = competition.description || '<p>Опис не надано.</p>';
 
+  renderRelatedNews(competition.related_news);
   renderWeightCategories(competition.weight_categories);
 }
 
@@ -128,5 +161,6 @@ async function loadCompetition() {
   }
 }
 
-// Load on page load
-loadCompetition();
+if (competitionDetails.dataset.serverRendered !== 'true') {
+  loadCompetition();
+}

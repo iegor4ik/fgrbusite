@@ -84,7 +84,8 @@ function renderMobileMenu() {
       const isCurrentPage = item.href !== '#hero' && currentPath.toLowerCase() === item.href.toLowerCase();
       const isHeroActive = item.href === '#hero' && isHomepage;
       const activeClass = isCurrentPage || isHeroActive ? 'is-active' : '';
-      return `<li><a href="${item.href}" class="${activeClass}">${item.label}</a></li>`;
+      const href = `/${item.href}`;
+      return `<li><a href="${href}" class="${activeClass}">${item.label}</a></li>`;
     })
     .join('');
 
@@ -264,7 +265,7 @@ function renderHomepageCompetitions(items) {
   const featuredImage = featured.cover_image || 'assets/images/BNY_banner.jpg';
 
   homepageCompetitionFeatured.innerHTML = `
-    <a href="competition_details.html?id=${featured.id}" class="competition-link">
+    <a href="${escapeHtml(featured.url || `/competitions/${featured.id}`)}" class="competition-link">
       <article class="calendar-card calendar-featured">
         <div class="card-image">
           <img src="${escapeHtml(featuredImage)}" alt="${featuredTitle}" class="resp-img-placeholder">
@@ -286,7 +287,7 @@ function renderHomepageCompetitions(items) {
       const date = formatHomepageDate(comp.event_date);
       const status = getHomepageCompetitionStatusLabel(comp.status);
       return `
-        <a href="competition_details.html?id=${comp.id}" class="competition-link">
+        <a href="${escapeHtml(comp.url || `/competitions/${comp.id}`)}" class="competition-link">
           <article class="mini-card">
             <span class="mini-date">${date}</span>
             <h5>${title}</h5>

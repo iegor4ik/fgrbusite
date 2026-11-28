@@ -214,7 +214,8 @@ function renderCompetitions(competitions) {
   competitionsGrid.innerHTML = competitions
     .map(
       (comp) => `
-      <article class="competition-card" onclick="window.location.href='competition_details.html?id=${comp.id}'">
+      <a class="competition-link" href="${comp.url || `/competitions/${comp.id}`}">
+      <article class="competition-card">
         <div class="competition-image">
           <img src="${comp.cover_image}" alt="${comp.title}" />
           <span class="competition-status ${getStatusClass(comp.status)}">${getStatusLabel(comp.status)}</span>
@@ -226,6 +227,7 @@ function renderCompetitions(competitions) {
           <p class="competition-date">📅 ${formatDate(comp.event_date)} ${formatTime(comp.event_date)}</p>
         </div>
       </article>
+      </a>
     `
     )
     .join('');

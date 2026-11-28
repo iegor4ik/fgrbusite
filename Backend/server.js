@@ -19,6 +19,7 @@ if (configuredSiteUrl && !['http:', 'https:'].includes(configuredSiteUrl.protoco
   throw new Error('PUBLIC_SITE_URL must use HTTP or HTTPS.');
 }
 const PUBLIC_SITE_URL = configuredSiteUrl ? configuredSiteUrl.origin : null;
+const FRONTEND_ROOT = path.join(__dirname, '..', 'Frontend');
 const UPLOAD_ROOT = path.join(__dirname, '..', 'uploads');
 const NEWS_UPLOAD_ROOT = path.join(UPLOAD_ROOT, 'news');
 const GALLERY_COVERS_ROOT = path.join(UPLOAD_ROOT, 'gallery', 'covers');
@@ -196,6 +197,11 @@ function buildCompetitionRow(row) {
     status: row.status,
     description: row.description,
     weight_categories: row.weight_categories || [],
+    related_news: (row.related_news || []).map((news) => ({
+      ...news,
+      url: getNewsPath(news.id, news.title),
+    })),
+    url: getCompetitionPath(row.id, row.title),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -205,7 +211,14 @@ app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(trackVisitor);
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
-app.use(express.static(path.join(__dirname, '..', 'Frontend')));
+app.get('/competition_details.html', (req, res, next) => {
+  const { id } = req.query;
+  if (typeof id !== 'string' || !/^\d+$/.test(id)) {
+    return next();
+  }
+  serveCompetitionArticle(req, res, id);
+});
+app.use(express.static(FRONTEND_ROOT));
 
 function sanitizeContent(html) {
   return sanitizeHtml(html, {
@@ -378,6 +391,14 @@ async function ensureSchema() {
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   );`);
 
+  await pool.query(`CREATE TABLE IF NOT EXISTS competition_related_news (
+    competition_id INTEGER NOT NULL REFERENCES competitions(id) ON DELETE CASCADE,
+    news_id INTEGER NOT NULL REFERENCES news(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (competition_id, news_id)
+  );`);
+
   await pool.query(`CREATE TABLE IF NOT EXISTS calendar_years (
     id SERIAL PRIMARY KEY,
     year INTEGER NOT NULL UNIQUE,
@@ -519,6 +540,98 @@ function getNewsPath(id, title) {
   return `/news/${id}/${getNewsSlug(title)}`;
 }
 
+function getCompetitionSlug(title) {
+  return slugify(title || '', { lower: true, strict: true, locale: 'uk' }) || 'competition';
+}
+
+function getCompetitionPath(id, title) {
+  return `/competitions/${id}/${getCompetitionSlug(title)}`;
+}
+
+function getCompetitionSelectQuery(whereClause = '') {
+  return `SELECT c.id, c.title, c.cover_image, c.city, c.category, c.event_date, c.status, c.description, c.created_at, c.updated_at,
+      COALESCE((
+        SELECT json_agg(json_build_object('id', w.id, 'weight_name', w.weight_name, 'bracket_link', w.bracket_link) ORDER BY w.id)
+        FROM competition_weight_categories w
+        WHERE w.competition_id = c.id
+      ), '[]'::json) AS weight_categories,
+      COALESCE((
+        SELECT json_agg(json_build_object(
+          'id', n.id,
+          'title', n.title,
+          'cover_image', n.cover_image,
+          'short_description', n.short_description,
+          'news_date', n.news_date
+        ) ORDER BY crn.sort_order, n.news_date DESC, n.id DESC)
+        FROM competition_related_news crn
+        JOIN news n ON n.id = crn.news_id
+        WHERE crn.competition_id = c.id
+      ), '[]'::json) AS related_news
+    FROM competitions c
+    ${whereClause}`;
+}
+
+function parseRelatedNewsIds(value) {
+  if (value === undefined) return null;
+
+  let ids;
+  try {
+    ids = typeof value === 'string' ? JSON.parse(value) : value;
+  } catch {
+    const error = new Error('Неправильний формат пов’язаних новин.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (!Array.isArray(ids)) {
+    const error = new Error('Пов’язані новини мають бути масивом ID.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const normalizedIds = [];
+  for (const valueId of ids) {
+    const id = Number(valueId);
+    if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) {
+      const error = new Error('ID пов’язаної новини некоректний.');
+      error.statusCode = 400;
+      throw error;
+    }
+    if (!normalizedIds.includes(id)) normalizedIds.push(id);
+  }
+  return normalizedIds;
+}
+
+async function validateRelatedNewsIds(ids) {
+  if (!ids?.length) return;
+  const result = await pool.query('SELECT id FROM news WHERE id = ANY($1::int[])', [ids]);
+  if (result.rows.length !== ids.length) {
+    const error = new Error('Одну або кілька пов’язаних новин не знайдено.');
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+async function saveCompetitionRelatedNews(competitionId, ids) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM competition_related_news WHERE competition_id = $1', [competitionId]);
+    for (const [sortOrder, newsId] of ids.entries()) {
+      await client.query(
+        'INSERT INTO competition_related_news (competition_id, news_id, sort_order) VALUES ($1, $2, $3)',
+        [competitionId, newsId, sortOrder]
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => ({
     '&': '&amp;',
@@ -593,17 +706,51 @@ function renderNewsArticlePage(article, canonicalUrl, siteUrl) {
   <meta property="og:site_name" content="${NEWS_SITE_NAME}" />
   <meta property="og:locale" content="uk_UA" />
   ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : ''}
+  <link rel="icon" href="/assets/icons/fgrb-logo-m.png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/assets/icons/fgrb-logo-m.png" />
+  <meta name="theme-color" content="#ffffff" />
   <link rel="stylesheet" href="/CSS/style.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script type="application/ld+json">${structuredData}</script>
 </head>
-<body>
-  <header class="news-article-header">
-    <div class="container">
-      <a href="/news.html" aria-label="Повернутися до новин">${NEWS_SITE_NAME}</a>
+<body class="news-article-document">
+  <header class="site-header">
+    <div class="container header-inner">
+      <button class="menu-toggle" id="menuToggle" aria-expanded="false" aria-controls="mobileMenu">
+        <span class="sr-only">Відкрити меню</span>
+        <span class="bar"></span>
+        <span class="bar"></span>
+        <span class="bar"></span>
+      </button>
+      <a href="/index.html" class="brand-logo" aria-label="Логотип Федерації">
+        <img src="/assets/icons/fgrb-logo-m.png" alt="Логотип Федерації греко-римської боротьби України" />
+      </a>
+      <nav class="desktop-nav">
+        <a href="/federation.html">Федерація</a>
+        <a href="/calendar.html">Календар</a>
+        <a href="/news.html">Новини</a>
+        <a href="/gallery.html">Галерея</a>
+        <a href="/nationalteam.html">Збірна</a>
+        <a href="/documents.html">Документи</a>
+      </nav>
+      <div class="brand-text">
+        <p class="brand-subtitle">Офіційний сайт</p>
+        <h1>${NEWS_SITE_NAME}</h1>
+      </div>
     </div>
+    <nav class="mobile-menu" id="mobileMenu" aria-hidden="true">
+      <ul>
+        <li><a href="/index.html">Головна</a></li>
+        <li><a href="/federation.html">Федерація</a></li>
+        <li><a href="/calendar.html">Календар</a></li>
+        <li><a href="/news.html">Новини</a></li>
+        <li><a href="/gallery.html">Галерея</a></li>
+        <li><a href="/nationalteam.html">Збірна</a></li>
+        <li><a href="/documents.html">Документи</a></li>
+      </ul>
+    </nav>
   </header>
   <main class="news-article-page">
     <div class="container">
@@ -622,8 +769,163 @@ function renderNewsArticlePage(article, canonicalUrl, siteUrl) {
       </article>
     </div>
   </main>
+  <footer class="site-footer" data-observe>
+    <div class="container footer-grid">
+      <div>
+        <h4>${NEWS_SITE_NAME}</h4>
+        <p>Контактний центр: +380 44 284 3840</p>
+        <p>Пошта: grecoromanwrestlingukraine@gmail.com</p>
+      </div>
+      <div>
+        <h4>Соціальні мережі</h4>
+        <ul class="social-list">
+          <li><a href="https://www.instagram.com/ukr_wrestling?igsh=MTd3eWVtNzN0b3Q5NA==">Instagram</a></li>
+          <li><a href="https://www.facebook.com/greco.rome/?locale=uk_UA">Facebook</a></li>
+          <li><a href="https://www.youtube.com/@gr.wrestling_ukraine">YouTube</a></li>
+        </ul>
+      </div>
+      <div class="footer-copy">
+        <p>© 2026 ${NEWS_SITE_NAME}. Всі права захищені.</p>
+      </div>
+    </div>
+  </footer>
+  <button class="theme-toggle" id="themeToggle" aria-label="Перемкнути тему">
+    <span class="theme-icon">🌙</span>
+  </button>
+  <script src="/JS/main.js" defer></script>
 </body>
 </html>`;
+}
+
+function replaceElementContents(html, tagName, id, contents) {
+  const pattern = new RegExp(`(<${tagName}\\b[^>]*\\bid="${id}"[^>]*>)[\\s\\S]*?(</${tagName}>)`);
+  return html.replace(pattern, (match, openingTag, closingTag) => `${openingTag}${contents}${closingTag}`);
+}
+
+function renderCompetitionArticlePage(competition, canonicalUrl, siteUrl) {
+  const descriptionHtml = sanitizeContent(competition.description || '<p>Опис не надано.</p>');
+  const descriptionText = getNewsPlainText(descriptionHtml).slice(0, 200);
+  const eventDate = new Date(competition.event_date).toISOString();
+  const imageUrl = competition.cover_image ? new URL(competition.cover_image, `${siteUrl}/`).href : '';
+  const eventStatus = {
+    planned: 'https://schema.org/EventScheduled',
+    live: 'https://schema.org/EventInProgress',
+    completed: 'https://schema.org/EventCompleted',
+  }[competition.status] || 'https://schema.org/EventScheduled';
+  const structuredData = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'SportsEvent',
+    name: competition.title,
+    description: descriptionText,
+    image: imageUrl || undefined,
+    startDate: eventDate,
+    eventStatus,
+    sport: 'Greco-Roman wrestling',
+    location: {
+      '@type': 'Place',
+      name: competition.city,
+      address: {
+        '@type': 'PostalAddress',
+        addressLocality: competition.city,
+        addressCountry: 'UA',
+      },
+    },
+    organizer: { '@type': 'Organization', name: NEWS_SITE_NAME },
+    mainEntityOfPage: canonicalUrl,
+    url: canonicalUrl,
+  }).replace(/</g, '\\u003c');
+  const formattedDate = new Date(competition.event_date).toLocaleString('uk-UA', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Europe/Kyiv',
+  });
+  let html = fs.readFileSync(path.join(FRONTEND_ROOT, 'competition_details.html'), 'utf8');
+
+  html = html.replace(
+    /<title>[\s\S]*?<\/title>/,
+    `<title>${escapeHtml(competition.title)} — ${NEWS_SITE_NAME}</title>`
+  );
+  html = html.replace('</head>', `
+  <meta name="description" content="${escapeHtml(descriptionText || competition.title)}" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${escapeHtml(competition.title)}" />
+  <meta property="og:description" content="${escapeHtml(descriptionText || competition.title)}" />
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+  <meta property="og:site_name" content="${NEWS_SITE_NAME}" />
+  ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : ''}
+  <script type="application/ld+json">${structuredData}</script>
+</head>`);
+  html = html.replace(
+    '<article id="competitionDetails" class="competition-details">',
+    '<article id="competitionDetails" class="competition-details" data-server-rendered="true">'
+  );
+  html = html.replace(
+    '<img id="compImage" src="" alt="" />',
+    `<img id="compImage" src="${escapeHtml(competition.cover_image)}" alt="${escapeHtml(competition.title)}" />`
+  );
+  html = replaceElementContents(html, 'h1', 'compTitle', escapeHtml(competition.title));
+  html = replaceElementContents(html, 'p', 'compCategory', `Категорія: ${competition.category === 'Ukraine' ? 'Україна' : 'Міжнародне'}`);
+  html = html.replace(
+    '<p id="compStatus" class="comp-status"></p>',
+    `<p id="compStatus" class="comp-status status-${escapeHtml(competition.status)}">${escapeHtml({
+      planned: 'Заплановано',
+      live: 'Йде',
+      completed: 'Завершено',
+    }[competition.status] || competition.status)}</p>`
+  );
+  html = replaceElementContents(html, 'span', 'compCity', escapeHtml(competition.city));
+  html = replaceElementContents(html, 'span', 'compDate', escapeHtml(formattedDate));
+  html = replaceElementContents(html, 'div', 'compDescription', descriptionHtml);
+
+  const relatedNews = competition.related_news || [];
+  const relatedNewsCards = relatedNews.map((news) => `
+    <a class="competition-related-news-card" href="${escapeHtml(news.url)}">
+      <img src="${escapeHtml(news.cover_image)}" alt="" loading="lazy" />
+      <span class="competition-related-news-copy">
+        <strong>${escapeHtml(news.title)}</strong>
+        <span>${escapeHtml(news.short_description || '')}</span>
+      </span>
+    </a>
+  `).join('');
+  if (relatedNews.length) {
+    html = html.replace(
+      'id="relatedNewsSection" class="related-news-section hidden"',
+      'id="relatedNewsSection" class="related-news-section"'
+    );
+  }
+  html = replaceElementContents(html, 'div', 'relatedNewsGrid', relatedNewsCards);
+
+  const weightCategories = competition.weight_categories || [];
+  const weightCategoryItems = weightCategories.map((weight) => {
+    let safeBracketUrl = '';
+    if (weight.bracket_link) {
+      try {
+        const bracketUrl = new URL(weight.bracket_link, siteUrl);
+        if (['http:', 'https:'].includes(bracketUrl.protocol)) {
+          safeBracketUrl = escapeHtml(bracketUrl.href);
+        }
+      } catch {
+        safeBracketUrl = '';
+      }
+    }
+    return safeBracketUrl
+      ? `<li class="weight-category-item"><a href="${safeBracketUrl}" target="_blank" rel="noopener noreferrer" class="bracket-link">${escapeHtml(weight.weight_name)} — Сітка</a></li>`
+      : `<li class="weight-category-item weight-category-empty"><span>${escapeHtml(weight.weight_name)}</span><span class="bracket-placeholder">Сітка недоступна</span></li>`;
+  }).join('');
+  if (weightCategories.length) {
+    html = html.replace(
+      'id="weightCategoriesSection" class="weight-categories-section hidden"',
+      'id="weightCategoriesSection" class="weight-categories-section"'
+    );
+  }
+  html = replaceElementContents(html, 'ul', 'weightCategoriesList', weightCategoryItems);
+  html = html.replace('id="loadingState" class="loading-state"', 'id="loadingState" class="loading-state hidden"');
+  return html;
 }
 
 function buildGalleryAlbumRow(row) {
@@ -2125,11 +2427,7 @@ app.get('/api/competitions', async (req, res) => {
     const limitValue = Number(req.query.limit);
     const hasLimit = Number.isInteger(limitValue) && limitValue > 0;
     const params = [];
-    let query = `SELECT c.id, c.title, c.cover_image, c.city, c.category, c.event_date, c.status, c.description, c.created_at, c.updated_at,
-        COALESCE(json_agg(json_build_object('id', w.id, 'weight_name', w.weight_name, 'bracket_link', w.bracket_link) ORDER BY w.id) FILTER (WHERE w.id IS NOT NULL), '[]') AS weight_categories
-       FROM competitions c
-       LEFT JOIN competition_weight_categories w ON w.competition_id = c.id
-       GROUP BY c.id`;
+    let query = getCompetitionSelectQuery();
 
     if (hasLimit) {
       query += ' ORDER BY c.created_at DESC, c.id DESC LIMIT $1';
@@ -2150,12 +2448,7 @@ app.get('/api/competitions/:id', async (req, res) => {
   try {
     const { id } = req.params;
     const result = await pool.query(
-      `SELECT c.id, c.title, c.cover_image, c.city, c.category, c.event_date, c.status, c.description, c.created_at, c.updated_at,
-        COALESCE(json_agg(json_build_object('id', w.id, 'weight_name', w.weight_name, 'bracket_link', w.bracket_link) ORDER BY w.id) FILTER (WHERE w.id IS NOT NULL), '[]') AS weight_categories
-       FROM competitions c
-       LEFT JOIN competition_weight_categories w ON w.competition_id = c.id
-       WHERE c.id = $1
-       GROUP BY c.id`,
+      getCompetitionSelectQuery('WHERE c.id = $1'),
       [id]
     );
     if (!result.rows.length) {
@@ -2171,6 +2464,7 @@ app.get('/api/competitions/:id', async (req, res) => {
 app.post('/api/competitions', upload.single('cover_image'), async (req, res) => {
   try {
     const { title, city, category, event_date, status, description, weight_categories } = req.body;
+    const relatedNewsIds = parseRelatedNewsIds(req.body.related_news_ids) || [];
     
     if (!title || !city || !category || !event_date || !req.file) {
       return res.status(400).json({ message: 'Заповніть усі обов\'язкові поля та додайте обкладинку.' });
@@ -2183,6 +2477,8 @@ app.post('/api/competitions', upload.single('cover_image'), async (req, res) => 
     if (!['planned', 'live', 'completed'].includes(status)) {
       return res.status(400).json({ message: 'Неправильний статус.' });
     }
+
+    await validateRelatedNewsIds(relatedNewsIds);
 
     const coverImage = `/uploads/competitions/${req.file.filename}`;
     const safeDescription = sanitizeContent(description || '');
@@ -2215,11 +2511,13 @@ app.post('/api/competitions', upload.single('cover_image'), async (req, res) => 
       }
     }
 
+    await saveCompetitionRelatedNews(competition.id, relatedNewsIds);
     competition.weight_categories = weights;
-    res.status(201).json(buildCompetitionRow(competition));
+    const fullCompetition = await pool.query(getCompetitionSelectQuery('WHERE c.id = $1'), [competition.id]);
+    res.status(201).json(buildCompetitionRow(fullCompetition.rows[0]));
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: 'Не вдалося створити змагання.' });
+    res.status(error.statusCode || 500).json({ message: error.statusCode ? error.message : 'Не вдалося створити змагання.' });
   }
 });
 
@@ -2227,10 +2525,15 @@ app.put('/api/competitions/:id', upload.single('cover_image'), async (req, res) 
   try {
     const { id } = req.params;
     const { title, city, category, event_date, status, description, weight_categories, deleted_weight_ids } = req.body;
+    const relatedNewsIds = parseRelatedNewsIds(req.body.related_news_ids);
 
     const current = await pool.query('SELECT cover_image FROM competitions WHERE id = $1', [id]);
     if (!current.rows.length) {
       return res.status(404).json({ message: 'Змагання не знайдено.' });
+    }
+
+    if (relatedNewsIds !== null) {
+      await validateRelatedNewsIds(relatedNewsIds);
     }
 
     if (category && !['Ukraine', 'International'].includes(category)) {
@@ -2304,11 +2607,15 @@ app.put('/api/competitions/:id', upload.single('cover_image'), async (req, res) 
       weights = existingWeights.rows;
     }
 
+    if (relatedNewsIds !== null) {
+      await saveCompetitionRelatedNews(competition.id, relatedNewsIds);
+    }
     competition.weight_categories = weights;
-    res.json(buildCompetitionRow(competition));
+    const fullCompetition = await pool.query(getCompetitionSelectQuery('WHERE c.id = $1'), [competition.id]);
+    res.json(buildCompetitionRow(fullCompetition.rows[0]));
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: 'Не вдалося оновити змагання.' });
+    res.status(error.statusCode || 500).json({ message: error.statusCode ? error.message : 'Не вдалося оновити змагання.' });
   }
 });
 
@@ -2671,12 +2978,18 @@ Sitemap: ${siteUrl}/sitemap.xml
 app.get('/sitemap.xml', async (req, res) => {
   try {
     const siteUrl = getSiteUrl(req);
-    const result = await pool.query(
-      'SELECT id, title, news_date, updated_at FROM news ORDER BY news_date DESC, id DESC'
-    );
-    const urls = result.rows.map((article) => {
+    const [newsResult, competitionResult] = await Promise.all([
+      pool.query('SELECT id, title, news_date, updated_at FROM news ORDER BY news_date DESC, id DESC'),
+      pool.query('SELECT id, title, updated_at FROM competitions ORDER BY updated_at DESC, id DESC'),
+    ]);
+    const newsUrls = newsResult.rows.map((article) => {
       const location = `${siteUrl}${getNewsPath(article.id, article.title)}`;
       const lastModified = new Date(article.updated_at || article.news_date).toISOString();
+      return `  <url><loc>${escapeXml(location)}</loc><lastmod>${lastModified}</lastmod></url>`;
+    });
+    const competitionUrls = competitionResult.rows.map((competition) => {
+      const location = `${siteUrl}${getCompetitionPath(competition.id, competition.title)}`;
+      const lastModified = new Date(competition.updated_at).toISOString();
       return `  <url><loc>${escapeXml(location)}</loc><lastmod>${lastModified}</lastmod></url>`;
     });
 
@@ -2685,13 +2998,44 @@ app.get('/sitemap.xml', async (req, res) => {
       .set('Cache-Control', 'public, max-age=300')
       .send(`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urls.join('\n')}
+${[...newsUrls, ...competitionUrls].join('\n')}
 </urlset>`);
   } catch (error) {
     console.error(error);
     res.status(500).type('text/plain').send('Не вдалося створити sitemap.');
   }
 });
+
+async function serveCompetitionArticle(req, res, competitionId = req.params.id) {
+  try {
+    if (!/^\d+$/.test(competitionId)) {
+      return res.status(404).type('text/plain').send('Змагання не знайдено.');
+    }
+
+    const result = await pool.query(
+      getCompetitionSelectQuery('WHERE c.id = $1'),
+      [competitionId]
+    );
+    if (!result.rows.length) {
+      return res.status(404).type('text/plain').send('Змагання не знайдено.');
+    }
+
+    const competition = buildCompetitionRow(result.rows[0]);
+    const canonicalPath = competition.url;
+    if (req.path !== canonicalPath) {
+      return res.redirect(301, canonicalPath);
+    }
+
+    const siteUrl = getSiteUrl(req);
+    res
+      .set('Cache-Control', 'public, max-age=60')
+      .type('html')
+      .send(renderCompetitionArticlePage(competition, `${siteUrl}${canonicalPath}`, siteUrl));
+  } catch (error) {
+    console.error(error);
+    res.status(500).type('text/plain').send('Не вдалося завантажити змагання.');
+  }
+}
 
 async function serveNewsArticle(req, res) {
   try {
@@ -2727,6 +3071,8 @@ async function serveNewsArticle(req, res) {
 
 app.get('/news/:id', serveNewsArticle);
 app.get('/news/:id/:slug', serveNewsArticle);
+app.get('/competitions/:id', (req, res) => serveCompetitionArticle(req, res, req.params.id));
+app.get('/competitions/:id/:slug', (req, res) => serveCompetitionArticle(req, res, req.params.id));
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Маршрут не знайдено.' });

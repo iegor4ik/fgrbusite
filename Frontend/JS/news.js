@@ -5,6 +5,7 @@ const categoryButtons = Array.from(document.querySelectorAll('.category-btn'));
 const newsModal = document.getElementById('newsModal');
 const modalClose = document.getElementById('modalClose');
 const modalContent = document.getElementById('modalContent');
+const fullArticleLink = document.getElementById('openFullArticle');
 
 let newsItems = [];
 let activeCategory = 'Усі новини';
@@ -114,6 +115,7 @@ async function openModal(item) {
   modalContent.querySelector('#modalDate').textContent = formatDate(item.news_date);
   modalContent.querySelector('#modalDate').dateTime = item.news_date;
   modalContent.querySelector('#modalText').textContent = 'Завантаження статті…';
+  fullArticleLink.href = item.url || `/news/${encodeURIComponent(item.id)}`;
   modalContent.parentElement.querySelector('.modal-image').src = image;
   modalContent.parentElement.querySelector('.modal-image').alt = item.title;
 
