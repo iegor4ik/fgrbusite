@@ -36,6 +36,27 @@
     .team-year-menu select { padding: .5rem .7rem; border-radius: 10px; }
     .team-year-button { border: 0; background: transparent; color: var(--muted); font-size: 1.5rem; cursor: pointer; }
     .team-year-button:hover { color: var(--accent); }
+    @media (max-width: 767px) {
+      .team-tabs-section {
+        position: relative;
+        z-index: 30;
+      }
+      .team-tabs {
+        justify-content: center;
+        flex-wrap: wrap;
+        padding: 0.25rem 0 0.75rem;
+      }
+      .team-tab-wrap {
+        flex: 0 0 auto;
+      }
+      .team-year-menu {
+        z-index: 100;
+        left: 50%;
+        right: auto;
+        transform: translateX(-50%);
+        max-width: calc(100vw - 2rem);
+      }
+    }
   </style>
   <script>
     // Prevent theme flash - apply theme before page renders

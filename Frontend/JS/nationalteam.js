@@ -563,8 +563,15 @@ window.addEventListener('DOMContentLoaded', () => {
 			const button = event.target.closest('.team-year-button');
 			if (!button) return;
 			const menu = button.parentElement.querySelector('.team-year-menu');
-			menu.hidden = !menu.hidden;
-			button.setAttribute('aria-expanded', String(!menu.hidden));
+			const shouldOpen = menu.hidden;
+			teamTabs.querySelectorAll('.team-year-menu').forEach((otherMenu) => {
+				otherMenu.hidden = true;
+			});
+			teamTabs.querySelectorAll('.team-year-button').forEach((otherButton) => {
+				otherButton.setAttribute('aria-expanded', 'false');
+			});
+			menu.hidden = !shouldOpen;
+			button.setAttribute('aria-expanded', String(shouldOpen));
 		});
 
 		teamTabs?.addEventListener('change', async (event) => {
