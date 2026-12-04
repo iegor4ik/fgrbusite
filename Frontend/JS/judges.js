@@ -1,4 +1,5 @@
 let judgeProfiles = {};
+let previousBodyOverflow = '';
 
 const profileModal = document.getElementById('profileModal');
 const profileClose = document.getElementById('profileClose');
@@ -23,6 +24,9 @@ function formatDate(value) {
 }
 
 function openJudgeModal(profile) {
+  if (!profileModal.classList.contains('active')) {
+    previousBodyOverflow = document.body.style.overflow;
+  }
   profileImage.src = profile.image;
   profileImage.alt = profile.name;
   profileCategory.textContent = profile.category || profile.role;
@@ -37,6 +41,13 @@ function openJudgeModal(profile) {
   profileModal.classList.add('active');
   profileModal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
+}
+
+function closeJudgeModal() {
+  profileModal.classList.remove('active');
+  profileModal.setAttribute('aria-hidden', 'true');
+  document.body.style.overflow = previousBodyOverflow;
+  previousBodyOverflow = '';
 }
 
 function renderJudgeCards(judges) {
@@ -81,11 +92,11 @@ document.addEventListener('click', (event) => {
     const profile = judgeProfiles[card.dataset.id];
     if (profile) openJudgeModal(profile);
   }
-  if (event.target === profileModal) profileModal.classList.remove('active');
+  if (event.target === profileModal) closeJudgeModal();
 });
-profileClose?.addEventListener('click', () => profileModal.classList.remove('active'));
+profileClose?.addEventListener('click', closeJudgeModal);
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') profileModal.classList.remove('active');
+  if (event.key === 'Escape' && profileModal.classList.contains('active')) closeJudgeModal();
 });
 
 loadJudges();
