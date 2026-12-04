@@ -31,6 +31,7 @@ const CALENDAR_YEAR_PDFS_ROOT = path.join(CALENDAR_ROOT, 'years');
 const CALENDAR_EVENT_PDFS_ROOT = path.join(CALENDAR_ROOT, 'events');
 const REGIONS_ROOT = path.join(UPLOAD_ROOT, 'regions');
 const CLUBS_ROOT = path.join(UPLOAD_ROOT, 'clubs');
+const FEDERATION_PEOPLE_ROOT = path.join(UPLOAD_ROOT, 'federation-people');
 const CALENDAR_DATA_ROOT = path.join(__dirname);
 fs.mkdirSync(NEWS_UPLOAD_ROOT, { recursive: true });
 fs.mkdirSync(GALLERY_COVERS_ROOT, { recursive: true });
@@ -41,6 +42,7 @@ fs.mkdirSync(CALENDAR_YEAR_PDFS_ROOT, { recursive: true });
 fs.mkdirSync(CALENDAR_EVENT_PDFS_ROOT, { recursive: true });
 fs.mkdirSync(REGIONS_ROOT, { recursive: true });
 fs.mkdirSync(CLUBS_ROOT, { recursive: true });
+fs.mkdirSync(FEDERATION_PEOPLE_ROOT, { recursive: true });
 
 const pool = new Pool({
   host: process.env.PGHOST || 'localhost',
@@ -100,6 +102,8 @@ const storage = multer.diskStorage({
       destination = REGIONS_ROOT;
     } else if (req.path.includes('/clubs')) {
       destination = CLUBS_ROOT;
+    } else if (req.path.includes('/federation-people')) {
+      destination = FEDERATION_PEOPLE_ROOT;
     }
     cb(null, destination);
   },
@@ -1035,6 +1039,7 @@ async function cleanupUploadedFiles(filePaths) {
         OR EXISTS (SELECT 1 FROM calendar_years WHERE pdf_file = $1)
         OR EXISTS (SELECT 1 FROM calendar_events WHERE regulation_pdf = $1)
         OR EXISTS (SELECT 1 FROM national_team_entries WHERE image = $1)
+        OR EXISTS (SELECT 1 FROM federation_people WHERE image = $1)
         AS is_referenced`,
       [filePath]
     );
@@ -2120,6 +2125,134 @@ app.delete('/api/documents/:id', async (req, res) => {
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: 'Не вдалося видалити документ.' });
+  }
+});
+
+app.get('/api/federation-people', async (req, res) => {
+  try {
+    const section = req.query.section?.trim();
+    const values = [];
+    let where = '';
+    if (section) {
+      if (!['judges', 'presidium'].includes(section)) {
+        return res.status(400).json({ message: 'Невірний розділ.' });
+      }
+      where = 'WHERE section = $1';
+      values.push(section);
+    }
+    const result = await pool.query(
+      `SELECT id, section, category, role, name, image, dob, city, appointed, description, level, sort_order, created_at, updated_at
+       FROM federation_people
+       ${where}
+       ORDER BY section ASC, level ASC, sort_order ASC, id ASC`,
+      values
+    );
+    res.json(result.rows);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Не вдалося завантажити список.' });
+  }
+});
+
+app.post('/api/federation-people', upload.single('image'), async (req, res) => {
+  try {
+    const section = req.body.section?.trim();
+    const name = req.body.name?.trim();
+    const role = req.body.role?.trim();
+    if (!['judges', 'presidium'].includes(section)) {
+      return res.status(400).json({ message: 'Оберіть розділ: судді або президія.' });
+    }
+    if (!name || !role) {
+      return res.status(400).json({ message: 'Вкажіть ім’я та посаду.' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ message: 'Додайте фото.' });
+    }
+    const level = Math.max(0, Number.parseInt(req.body.level, 10) || 0);
+    const sortOrder = Math.max(0, Number.parseInt(req.body.sort_order, 10) || 0);
+    const image = `/uploads/federation-people/${req.file.filename}`;
+    const result = await pool.query(
+      `INSERT INTO federation_people
+       (section, category, role, name, image, dob, city, appointed, description, level, sort_order)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       RETURNING id, section, category, role, name, image, dob, city, appointed, description, level, sort_order, created_at, updated_at`,
+      [
+        section,
+        req.body.category?.trim() ? sanitizeText(req.body.category) : null,
+        sanitizeText(role),
+        sanitizeText(name),
+        image,
+        req.body.dob?.trim() || null,
+        req.body.city?.trim() ? sanitizeText(req.body.city) : null,
+        req.body.appointed?.trim() ? sanitizeText(req.body.appointed) : null,
+        req.body.description?.trim() ? sanitizeText(req.body.description) : null,
+        level,
+        sortOrder,
+      ]
+    );
+    res.status(201).json(result.rows[0]);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Не вдалося створити запис.' });
+  }
+});
+
+app.put('/api/federation-people/:id', upload.single('image'), async (req, res) => {
+  try {
+    const current = await pool.query('SELECT * FROM federation_people WHERE id = $1', [req.params.id]);
+    if (!current.rows.length) return res.status(404).json({ message: 'Запис не знайдено.' });
+    const section = req.body.section?.trim() || current.rows[0].section;
+    const name = req.body.name?.trim();
+    const role = req.body.role?.trim();
+    if (!['judges', 'presidium'].includes(section)) {
+      return res.status(400).json({ message: 'Оберіть розділ: судді або президія.' });
+    }
+    if (!name || !role) {
+      return res.status(400).json({ message: 'Вкажіть ім’я та посаду.' });
+    }
+    const newImage = req.file ? `/uploads/federation-people/${req.file.filename}` : null;
+    const image = newImage || current.rows[0].image;
+    const level = Math.max(0, Number.parseInt(req.body.level, 10) || current.rows[0].level || 0);
+    const sortOrder = Math.max(0, Number.parseInt(req.body.sort_order, 10) || current.rows[0].sort_order || 0);
+    const result = await pool.query(
+      `UPDATE federation_people SET
+       section=$1, category=$2, role=$3, name=$4, image=$5, dob=$6, city=$7,
+       appointed=$8, description=$9, level=$10, sort_order=$11, updated_at=now()
+       WHERE id=$12
+       RETURNING id, section, category, role, name, image, dob, city, appointed, description, level, sort_order, created_at, updated_at`,
+      [
+        section,
+        req.body.category?.trim() ? sanitizeText(req.body.category) : null,
+        sanitizeText(role),
+        sanitizeText(name),
+        image,
+        req.body.dob?.trim() || null,
+        req.body.city?.trim() ? sanitizeText(req.body.city) : null,
+        req.body.appointed?.trim() ? sanitizeText(req.body.appointed) : null,
+        req.body.description?.trim() ? sanitizeText(req.body.description) : null,
+        level,
+        sortOrder,
+        req.params.id,
+      ]
+    );
+    if (newImage) await cleanupUploadedFiles([current.rows[0].image]);
+    res.json(result.rows[0]);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Не вдалося оновити запис.' });
+  }
+});
+
+app.delete('/api/federation-people/:id', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT image FROM federation_people WHERE id = $1', [req.params.id]);
+    if (!result.rows.length) return res.status(404).json({ message: 'Запис не знайдено.' });
+    await pool.query('DELETE FROM federation_people WHERE id = $1', [req.params.id]);
+    await cleanupUploadedFiles([result.rows[0].image]);
+    res.status(204).send();
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Не вдалося видалити запис.' });
   }
 });
 

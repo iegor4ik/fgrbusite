@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Адмін - Судді та Президія</title>
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./CSS/style.css" />
+  <link rel="stylesheet" href="./CSS/admin.css" />
+  <link rel="icon" href="./assets/icons/fgrb-logo-m.png" sizes="32x32" />
+</head>
+<body>
+  <div class="admin-page">
+    <input type="checkbox" id="sidebarToggle" class="sidebar-checkbox" />
+    <header class="admin-header">
+      <label for="sidebarToggle" class="sidebar-toggle-btn">☰</label>
+      <div class="admin-header-left">Адмін - Судді та Президія</div>
+      <div class="admin-header-right">Офіційний сайт Федерації</div>
+    </header>
+    <div class="admin-layout">
+      <aside class="admin-sidebar">
+        <div>
+          <div class="sidebar-header"><span class="sidebar-title">Меню</span></div>
+          <nav class="sidebar-nav">
+            <a href="admin.html"><span class="nav-icon">🏠</span><span class="nav-label">Головна</span></a>
+            <a href="admin_news.html"><span class="nav-icon">📰</span><span class="nav-label">Новини</span></a>
+            <a href="admin_gallery.html"><span class="nav-icon">🖼️</span><span class="nav-label">Галерея</span></a>
+            <a href="admin_calendar.html"><span class="nav-icon">📅</span><span class="nav-label">Календар</span></a>
+            <a href="admin_nationalteam.html"><span class="nav-icon">🤼</span><span class="nav-label">Збірна</span></a>
+            <a href="admin_dditionally.html"><span class="nav-icon">⚙️</span><span class="nav-label">Додатково</span></a>
+          </nav>
+        </div>
+        <button class="logout-btn" type="button" onclick="window.location.href='index.html'">Вийти</button>
+      </aside>
+      <main class="admin-main">
+        <section class="dashboard-overview">
+          <div class="admin-panel-header">
+            <div><p class="section-tag">Адмін</p><h2>Судді та Президія</h2></div>
+            <button class="accent-btn" id="newPersonBtn" type="button">Додати особу</button>
+          </div>
+          <p>Кількість записів необмежена. Оберіть розділ і рівень відображення.</p>
+        </section>
+        <div style="display:flex; gap:.75rem; margin-bottom:1rem;">
+          <button class="accent-btn" type="button" data-section="judges">Судді</button>
+          <button class="cancel-btn" type="button" data-section="presidium">Президія</button>
+        </div>
+        <section class="dashboard-cards" id="peopleList" style="grid-template-columns:repeat(auto-fill,minmax(280px,1fr));">
+          <p>Завантаження...</p>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="personModal" class="modal" hidden>
+    <div class="modal-overlay"></div>
+    <div class="modal-content">
+      <h3 id="personModalTitle">Додати особу</h3>
+      <form id="personForm" class="album-form">
+        <input type="hidden" name="id" />
+        <div class="form-group"><label>Розділ *<select name="section" required><option value="judges">Судді</option><option value="presidium">Президія</option></select></label></div>
+        <div class="form-group"><label>Ім’я та прізвище *<input type="text" name="name" required /></label></div>
+        <div class="form-group"><label>Посада / роль *<input type="text" name="role" required /></label></div>
+        <div class="form-group"><label>Категорія<input type="text" name="category" /></label></div>
+        <div class="form-group"><label>Фото *<input type="file" name="image" accept="image/*" /></label><img id="personPreview" class="cover-preview" alt="" hidden /></div>
+        <div class="form-group"><label>Рівень відображення<input type="number" name="level" min="0" value="0" /></label></div>
+        <div class="form-group"><label>Порядок сортування<input type="number" name="sort_order" min="0" value="0" /></label></div>
+        <div class="form-group"><label>Дата народження<input type="date" name="dob" /></label></div>
+        <div class="form-group"><label>Місто<input type="text" name="city" /></label></div>
+        <div class="form-group"><label>Рік призначення<input type="text" name="appointed" /></label></div>
+        <div class="form-group"><label>Опис<textarea name="description" rows="5"></textarea></label></div>
+        <div class="form-actions">
+          <button type="submit" class="accent-btn">Зберегти</button>
+          <button type="button" id="cancelPersonBtn" class="cancel-btn">Скасувати</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  <button class="theme-toggle" id="themeToggle" aria-label="Перемкнути тему"><span class="theme-icon">🌙</span></button>
+  <script src="./JS/main.js" defer></script>
+  <script src="./JS/admin_judges_presidium.js" defer></script>
+</body>
+</html>
