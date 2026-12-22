@@ -16,6 +16,7 @@ const modalLocation = document.getElementById('calendarEventLocation');
 const modalType = document.getElementById('calendarEventType');
 const regulationBtn = document.getElementById('calendarRegulationBtn');
 const resultsBtn = document.getElementById('calendarResultsBtn');
+const competitionBtn = document.getElementById('calendarCompetitionBtn');
 const modalCloseButtons = document.querySelectorAll('[data-modal-close]');
 
 let allCompetitions = [];
@@ -122,6 +123,10 @@ function openEventModal(eventData) {
   modalLocation.textContent = eventData.location || 'Немає даних';
   updateModalButton(regulationBtn, eventData.regulation_pdf);
   updateModalButton(resultsBtn, eventData.results_url);
+  if (competitionBtn) {
+    competitionBtn.classList.toggle('hidden', !eventData.competition_id);
+    competitionBtn.href = eventData.competition_id ? `/competitions/${encodeURIComponent(eventData.competition_id)}` : '#';
+  }
 
   calendarModal.classList.add('active');
   calendarModal.setAttribute('aria-hidden', 'false');

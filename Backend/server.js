@@ -201,6 +201,10 @@ function buildCompetitionRow(row) {
     status: row.status,
     description: row.description,
     weight_categories: row.weight_categories || [],
+    videos: (row.videos || []).flatMap((video) => {
+      const videoId = getYouTubeVideoId(video.video_url);
+      return videoId ? [{ ...video, embed_url: `https://www.youtube-nocookie.com/embed/${videoId}` }] : [];
+    }),
     related_news: (row.related_news || []).map((news) => ({
       ...news,
       url: getNewsPath(news.id, news.title),
@@ -298,6 +302,7 @@ function buildCalendarEventRow(row) {
     location: row.location,
     regulation_pdf: row.regulation_pdf,
     results_url: row.results_url,
+    competition_id: row.competition_id,
     description: row.description,
     cancelled: Boolean(row.cancelled),
     dates,
@@ -385,7 +390,14 @@ async function ensureSchema() {
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   );`);
-  await pool.query('ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS cancelled BOOLEAN NOT NULL DEFAULT false;');
+  await pool.query(`CREATE TABLE IF NOT EXISTS competition_videos (
+    id SERIAL PRIMARY KEY,
+    competition_id INTEGER NOT NULL REFERENCES competitions(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    video_url TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );`);
 
   await pool.query(`CREATE TABLE IF NOT EXISTS competition_weight_categories (
     id SERIAL PRIMARY KEY,
@@ -426,6 +438,8 @@ async function ensureSchema() {
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   );`);
+  await pool.query('ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS cancelled BOOLEAN NOT NULL DEFAULT false;');
+  await pool.query('ALTER TABLE calendar_events ADD COLUMN IF NOT EXISTS competition_id INTEGER REFERENCES competitions(id) ON DELETE SET NULL;');
 
   await pool.query(`CREATE TABLE IF NOT EXISTS national_team_years (
     year INTEGER PRIMARY KEY CHECK (year BETWEEN 1900 AND 2200),
@@ -570,7 +584,12 @@ function getCompetitionSelectQuery(whereClause = '') {
         FROM competition_related_news crn
         JOIN news n ON n.id = crn.news_id
         WHERE crn.competition_id = c.id
-      ), '[]'::json) AS related_news
+      ), '[]'::json) AS related_news,
+      COALESCE((
+        SELECT json_agg(json_build_object('id', v.id, 'title', v.title, 'video_url', v.video_url) ORDER BY v.sort_order, v.id)
+        FROM competition_videos v
+        WHERE v.competition_id = c.id
+      ), '[]'::json) AS videos
     FROM competitions c
     ${whereClause}`;
 }
@@ -606,6 +625,72 @@ function parseRelatedNewsIds(value) {
   return normalizedIds;
 }
 
+function getYouTubeVideoId(value) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol)) return null;
+
+    const hostname = url.hostname.toLowerCase();
+    let videoId = null;
+    if (hostname === 'youtu.be') {
+      videoId = url.pathname.split('/').filter(Boolean)[0];
+    } else if (['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com'].includes(hostname)) {
+      videoId = url.searchParams.get('v');
+      if (!videoId) {
+        videoId = url.pathname.match(/^\/(?:embed|shorts|live)\/([^/]+)/)?.[1] || null;
+      }
+    }
+
+    return videoId && /^[A-Za-z0-9_-]{11}$/.test(videoId) ? videoId : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseCompetitionVideos(value) {
+  if (value === undefined) return null;
+
+  let videos;
+  try {
+    videos = typeof value === 'string' ? JSON.parse(value) : value;
+  } catch {
+    const error = new Error('Неправильний формат посилань на трансляції.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (!Array.isArray(videos)) {
+    const error = new Error('Посилання на трансляції мають бути списком.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return videos.map((video) => {
+    const videoUrl = typeof video?.video_url === 'string' ? video.video_url.trim() : '';
+    if (!getYouTubeVideoId(videoUrl)) {
+      const error = new Error('Додайте коректне посилання на відео YouTube.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    return {
+      title: sanitizeText(typeof video.title === 'string' ? video.title.trim() : '').trim(),
+      video_url: new URL(videoUrl).href,
+    };
+  });
+}
+
+function parseOptionalCompetitionId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const competitionId = Number(value);
+  if (!Number.isSafeInteger(competitionId) || competitionId < 1 || competitionId > 2147483647) {
+    const error = new Error('Оберіть коректне пов’язане змагання.');
+    error.statusCode = 400;
+    throw error;
+  }
+  return competitionId;
+}
+
 async function validateRelatedNewsIds(ids) {
   if (!ids?.length) return;
   const result = await pool.query('SELECT id FROM news WHERE id = ANY($1::int[])', [ids]);
@@ -613,6 +698,26 @@ async function validateRelatedNewsIds(ids) {
     const error = new Error('Одну або кілька пов’язаних новин не знайдено.');
     error.statusCode = 400;
     throw error;
+  }
+}
+
+async function saveCompetitionVideos(competitionId, videos) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM competition_videos WHERE competition_id = $1', [competitionId]);
+    for (const [sortOrder, video] of videos.entries()) {
+      await client.query(
+        'INSERT INTO competition_videos (competition_id, title, video_url, sort_order) VALUES ($1, $2, $3, $4)',
+        [competitionId, video.title, video.video_url, sortOrder]
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
 }
 
@@ -896,6 +1001,29 @@ function renderCompetitionArticlePage(competition, canonicalUrl, siteUrl) {
       </span>
     </a>
   `).join('');
+  const competitionVideos = (competition.videos || []).filter((video) => (
+    /^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}$/.test(video.embed_url || '')
+  ));
+  const competitionVideoCards = competitionVideos.map((video, index) => `
+    <article class="competition-video-card">
+      <iframe
+        src="${escapeHtml(video.embed_url)}"
+        title="${escapeHtml(video.title || `Відео змагання ${index + 1}`)}"
+        loading="lazy"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        allowfullscreen
+      ></iframe>
+      ${video.title ? `<h3>${escapeHtml(video.title)}</h3>` : ''}
+    </article>
+  `).join('');
+  if (competitionVideos.length) {
+    html = html.replace(
+      'id="competitionVideosSection" class="competition-videos-section hidden"',
+      'id="competitionVideosSection" class="competition-videos-section"'
+    );
+  }
+  html = replaceElementContents(html, 'div', 'competitionVideosGrid', competitionVideoCards);
   if (relatedNews.length) {
     html = html.replace(
       'id="relatedNewsSection" class="related-news-section hidden"',
@@ -2598,6 +2726,7 @@ app.post('/api/competitions', upload.single('cover_image'), async (req, res) => 
   try {
     const { title, city, category, event_date, status, description, weight_categories } = req.body;
     const relatedNewsIds = parseRelatedNewsIds(req.body.related_news_ids) || [];
+    const videos = parseCompetitionVideos(req.body.videos) || [];
     
     if (!title || !city || !category || !event_date || !req.file) {
       return res.status(400).json({ message: 'Заповніть усі обов\'язкові поля та додайте обкладинку.' });
@@ -2645,6 +2774,7 @@ app.post('/api/competitions', upload.single('cover_image'), async (req, res) => 
     }
 
     await saveCompetitionRelatedNews(competition.id, relatedNewsIds);
+    await saveCompetitionVideos(competition.id, videos);
     competition.weight_categories = weights;
     const fullCompetition = await pool.query(getCompetitionSelectQuery('WHERE c.id = $1'), [competition.id]);
     res.status(201).json(buildCompetitionRow(fullCompetition.rows[0]));
@@ -2659,6 +2789,7 @@ app.put('/api/competitions/:id', upload.single('cover_image'), async (req, res) 
     const { id } = req.params;
     const { title, city, category, event_date, status, description, weight_categories, deleted_weight_ids } = req.body;
     const relatedNewsIds = parseRelatedNewsIds(req.body.related_news_ids);
+    const videos = parseCompetitionVideos(req.body.videos);
 
     const current = await pool.query('SELECT cover_image FROM competitions WHERE id = $1', [id]);
     if (!current.rows.length) {
@@ -2742,6 +2873,9 @@ app.put('/api/competitions/:id', upload.single('cover_image'), async (req, res) 
 
     if (relatedNewsIds !== null) {
       await saveCompetitionRelatedNews(competition.id, relatedNewsIds);
+    }
+    if (videos !== null) {
+      await saveCompetitionVideos(competition.id, videos);
     }
     competition.weight_categories = weights;
     const fullCompetition = await pool.query(getCompetitionSelectQuery('WHERE c.id = $1'), [competition.id]);
@@ -2884,7 +3018,7 @@ app.get('/api/calendar/:year', async (req, res) => {
 
     const yearRow = yearResult.rows[0];
     const eventsResult = await pool.query(
-      `SELECT id, calendar_year_id, title, event_type, start_date, end_date, location, regulation_pdf, results_url, description, cancelled, created_at, updated_at
+      `SELECT id, calendar_year_id, competition_id, title, event_type, start_date, end_date, location, regulation_pdf, results_url, description, cancelled, created_at, updated_at
        FROM calendar_events
        WHERE calendar_year_id = $1
        ORDER BY COALESCE(start_date, end_date, created_at) ASC`,
@@ -2919,7 +3053,7 @@ app.get('/api/calendar/events/search', async (req, res) => {
     const { q = '', year } = req.query;
     const filters = [];
     const params = [];
-    let query = `SELECT e.id, e.calendar_year_id, e.title, e.event_type, e.start_date, e.end_date, e.location, e.regulation_pdf, e.results_url, e.description, e.cancelled, c.year
+    let query = `SELECT e.id, e.calendar_year_id, e.competition_id, e.title, e.event_type, e.start_date, e.end_date, e.location, e.regulation_pdf, e.results_url, e.description, e.cancelled, c.year
       FROM calendar_events e
       JOIN calendar_years c ON e.calendar_year_id = c.id`;
 
@@ -2955,7 +3089,7 @@ app.get('/api/calendar/events/:id', async (req, res) => {
   try {
     const { id } = req.params;
     const result = await pool.query(
-      `SELECT e.id, e.calendar_year_id, e.title, e.event_type, e.start_date, e.end_date, e.location, e.regulation_pdf, e.results_url, e.description, e.cancelled, c.year
+      `SELECT e.id, e.calendar_year_id, e.competition_id, e.title, e.event_type, e.start_date, e.end_date, e.location, e.regulation_pdf, e.results_url, e.description, e.cancelled, c.year
        FROM calendar_events e
        JOIN calendar_years c ON e.calendar_year_id = c.id
        WHERE e.id = $1`,
@@ -2982,6 +3116,7 @@ app.post('/api/calendar/events', uploadPdf.single('regulation_pdf'), async (req,
       end_date,
       location,
       results_url,
+      competition_id,
       description,
       cancelled,
       calendar_year_id,
@@ -3001,21 +3136,29 @@ app.post('/api/calendar/events', uploadPdf.single('regulation_pdf'), async (req,
       return res.status(400).json({ message: 'Рік календаря не знайдено.' });
     }
 
+    const competitionId = parseOptionalCompetitionId(competition_id);
+    if (competitionId !== null) {
+      const competitionResult = await pool.query('SELECT id FROM competitions WHERE id = $1', [competitionId]);
+      if (!competitionResult.rows.length) {
+        return res.status(400).json({ message: 'Пов’язане змагання не знайдено.' });
+      }
+    }
+
     const regulationPdf = req.file ? `/uploads/calendar/events/${req.file.filename}` : null;
     const startDateObj = start_date ? new Date(start_date) : null;
     const endDateObj = end_date ? new Date(end_date) : null;
 
     const result = await pool.query(
-      `INSERT INTO calendar_events (calendar_year_id, title, event_type, start_date, end_date, location, regulation_pdf, results_url, description, cancelled)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       RETURNING id, calendar_year_id, title, event_type, start_date, end_date, location, regulation_pdf, results_url, description, cancelled, created_at, updated_at`,
-      [calendar_year_id, sanitizeText(title), event_type, startDateObj, endDateObj, sanitizeText(location), regulationPdf, sanitizeText(results_url), sanitizeText(description), cancelled === 'true']
+      `INSERT INTO calendar_events (calendar_year_id, competition_id, title, event_type, start_date, end_date, location, regulation_pdf, results_url, description, cancelled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING id, calendar_year_id, competition_id, title, event_type, start_date, end_date, location, regulation_pdf, results_url, description, cancelled, created_at, updated_at`,
+      [calendar_year_id, competitionId, sanitizeText(title), event_type, startDateObj, endDateObj, sanitizeText(location), regulationPdf, sanitizeText(results_url), sanitizeText(description), cancelled === 'true']
     );
 
     res.status(201).json(buildCalendarEventRow(result.rows[0]));
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: 'Не вдалося створити подію.' });
+    res.status(error.statusCode || 500).json({ message: error.statusCode ? error.message : 'Не вдалося створити подію.' });
   }
 });
 
@@ -3029,6 +3172,7 @@ app.put('/api/calendar/events/:id', uploadPdf.single('regulation_pdf'), async (r
       end_date,
       location,
       results_url,
+      competition_id,
       description,
       cancelled,
       calendar_year_id,
@@ -3054,6 +3198,16 @@ app.put('/api/calendar/events/:id', uploadPdf.single('regulation_pdf'), async (r
       return res.status(400).json({ message: 'Рік календаря не знайдено.' });
     }
 
+    const competitionId = competition_id === undefined
+      ? current.rows[0].competition_id
+      : parseOptionalCompetitionId(competition_id);
+    if (competitionId !== null) {
+      const competitionResult = await pool.query('SELECT id FROM competitions WHERE id = $1', [competitionId]);
+      if (!competitionResult.rows.length) {
+        return res.status(400).json({ message: 'Пов’язане змагання не знайдено.' });
+      }
+    }
+
     let regulationPdf = current.rows[0].regulation_pdf;
     if (req.file) {
       regulationPdf = `/uploads/calendar/events/${req.file.filename}`;
@@ -3066,11 +3220,11 @@ app.put('/api/calendar/events/:id', uploadPdf.single('regulation_pdf'), async (r
 
     const result = await pool.query(
       `UPDATE calendar_events
-       SET calendar_year_id = $1, title = $2, event_type = $3, start_date = $4, end_date = $5,
-             location = $6, regulation_pdf = $7, results_url = $8, description = $9, cancelled = $10, updated_at = now()
-           WHERE id = $11
-           RETURNING id, calendar_year_id, title, event_type, start_date, end_date, location, regulation_pdf, results_url, description, cancelled, created_at, updated_at`,
-          [calendar_year_id, sanitizeText(title), event_type, startDateObj, endDateObj, sanitizeText(location), regulationPdf, sanitizeText(results_url), sanitizeText(description), cancelled === 'true', id]
+       SET calendar_year_id = $1, competition_id = $2, title = $3, event_type = $4, start_date = $5, end_date = $6,
+             location = $7, regulation_pdf = $8, results_url = $9, description = $10, cancelled = $11, updated_at = now()
+           WHERE id = $12
+           RETURNING id, calendar_year_id, competition_id, title, event_type, start_date, end_date, location, regulation_pdf, results_url, description, cancelled, created_at, updated_at`,
+          [calendar_year_id, competitionId, sanitizeText(title), event_type, startDateObj, endDateObj, sanitizeText(location), regulationPdf, sanitizeText(results_url), sanitizeText(description), cancelled === 'true', id]
     );
 
     if (req.file || remove_regulation === 'true') {
@@ -3079,7 +3233,7 @@ app.put('/api/calendar/events/:id', uploadPdf.single('regulation_pdf'), async (r
     res.json(buildCalendarEventRow(result.rows[0]));
   } catch (error) {
     console.error(error);
-    res.status(500).json({ message: 'Не вдалося оновити подію.' });
+    res.status(error.statusCode || 500).json({ message: error.statusCode ? error.message : 'Не вдалося оновити подію.' });
   }
 });
 

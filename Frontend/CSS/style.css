@@ -2807,6 +2807,10 @@ button {
   pointer-events: none;
 }
 
+.modal-action-btn.hidden {
+  display: none;
+}
+
 @media (max-width: 720px) {
   .calendar-event-dialog {
     padding: 1.5rem;
@@ -3166,6 +3170,47 @@ button {
   border-top: 1px solid var(--border);
 }
 
+.competition-videos-section {
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.competition-videos-section.hidden {
+  display: none;
+}
+
+.competition-videos-section h2 {
+  margin: 0 0 1.5rem;
+  font-size: 1.75rem;
+}
+
+.competition-videos-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 1.25rem;
+}
+
+.competition-video-card {
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.competition-video-card iframe {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+}
+
+.competition-video-card h3 {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  font-size: 1rem;
+}
+
 .competition-description h2 {
   margin: 0 0 1.5rem;
   font-size: 1.75rem;
@@ -3267,6 +3312,41 @@ button {
 
 .related-news-admin-section {
   margin-top: 1.5rem;
+}
+
+.competition-videos-admin-section {
+  margin-top: 1.5rem;
+  padding: 1.5rem;
+  background: rgba(0, 87, 183, 0.04);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.competition-videos-admin-section h4 {
+  margin: 0 0 0.75rem;
+}
+
+.competition-videos-admin-list {
+  display: grid;
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.competition-video-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.competition-video-item input {
+  min-width: 0;
+  padding: 0.75rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
 }
 
 .related-news-admin-picker {
@@ -3509,6 +3589,10 @@ button {
   }
 
   .related-news-admin-picker {
+    grid-template-columns: 1fr;
+  }
+
+  .competition-video-item {
     grid-template-columns: 1fr;
   }
 

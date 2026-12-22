@@ -116,6 +116,16 @@
             </div>
 
             <div class="form-row">
+              <label>
+                Велике змагання (опціонально)
+                <select id="eventCompetition">
+                  <option value="">Не пов’язувати</option>
+                </select>
+              </label>
+              <p class="section-note">Якщо вибрати змагання, у календарній події з’явиться кнопка «Більше».</p>
+            </div>
+
+            <div class="form-row">
               <label class="cover-label">
                 Регламент (PDF)
                 <input id="eventRegulationPdf" type="file" accept="application/pdf" />
@@ -319,6 +329,13 @@
               <div id="weightCategoriesList" class="weight-categories-list"></div>
               <button type="button" id="addWeightBtn" class="secondary-btn">+ Додати категорію</button>
             </div>
+
+            <section class="competition-videos-admin-section">
+              <h4>Трансляції та записи YouTube</h4>
+              <p class="section-note">Додайте посилання на відео YouTube — вони відображатимуться плеєрами на сторінці змагання.</p>
+              <div id="competitionVideosList" class="competition-videos-admin-list"></div>
+              <button type="button" id="addCompetitionVideoBtn" class="secondary-btn">+ Додати відео</button>
+            </section>
 
             <div class="form-actions">
               <button type="submit" class="accent-btn">Зберегти</button>

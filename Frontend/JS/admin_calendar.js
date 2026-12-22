@@ -20,6 +20,8 @@ const relatedNewsSelect = document.getElementById('relatedNewsSelect');
 const addRelatedNewsBtn = document.getElementById('addRelatedNewsBtn');
 const relatedNewsList = document.getElementById('relatedNewsList');
 const relatedNewsEmpty = document.getElementById('relatedNewsEmpty');
+const competitionVideosList = document.getElementById('competitionVideosList');
+const addCompetitionVideoBtn = document.getElementById('addCompetitionVideoBtn');
 const cancelCompetitionBtn = document.getElementById('cancelCompetitionBtn');
 const searchInput = document.getElementById('searchCompetitions');
 
@@ -38,6 +40,7 @@ const eventStartInput = document.getElementById('eventStart');
 const eventEndInput = document.getElementById('eventEnd');
 const eventLocationInput = document.getElementById('eventLocation');
 const eventResultsUrlInput = document.getElementById('eventResultsUrl');
+const eventCompetitionSelect = document.getElementById('eventCompetition');
 const eventRegulationPdfInput = document.getElementById('eventRegulationPdf');
 const eventRegulationInfo = document.getElementById('eventRegulationInfo');
 const removeRegulationLabel = document.getElementById('removeRegulationLabel');
@@ -115,6 +118,7 @@ function setFormValues(item = null) {
   relatedNews = item ? (item.related_news || []).map(news => ({ ...news })) : [];
   renderRelatedNews();
   renderWeightCategories();
+  renderCompetitionVideos(item ? item.videos || [] : []);
   competitionFormPanel.classList.remove('hidden');
 }
 
@@ -128,6 +132,7 @@ function hideForm() {
   relatedNews = [];
   renderRelatedNews();
   renderWeightCategories();
+  renderCompetitionVideos([]);
 }
 
 function renderWeightCategories() {
@@ -141,7 +146,7 @@ function renderWeightCategories() {
     `)
     .join('');
 
-  document.querySelectorAll('.remove-weight-btn').forEach(btn => {
+  weightCategoriesList.querySelectorAll('.remove-weight-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       const index = parseInt(btn.getAttribute('data-index'));
@@ -149,6 +154,45 @@ function renderWeightCategories() {
       renderWeightCategories();
     });
   });
+}
+
+function renderCompetitionVideos(videos) {
+  competitionVideosList.replaceChildren();
+  (videos || []).forEach((video) => {
+    const row = document.createElement('div');
+    row.className = 'competition-video-item';
+
+    const titleInput = document.createElement('input');
+    titleInput.type = 'text';
+    titleInput.className = 'competition-video-title';
+    titleInput.placeholder = 'Назва (наприклад, Фінали)';
+    titleInput.setAttribute('aria-label', 'Назва відео YouTube');
+    titleInput.value = video.title || '';
+
+    const urlInput = document.createElement('input');
+    urlInput.type = 'url';
+    urlInput.className = 'competition-video-url';
+    urlInput.placeholder = 'https://youtu.be/...';
+    urlInput.setAttribute('aria-label', 'Посилання на відео YouTube');
+    urlInput.value = video.video_url || '';
+
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'remove-weight-btn';
+    removeButton.textContent = 'Видалити';
+    removeButton.addEventListener('click', () => row.remove());
+
+    row.append(titleInput, urlInput, removeButton);
+    competitionVideosList.append(row);
+  });
+}
+
+function renderEventCompetitionOptions(selectedId = '') {
+  eventCompetitionSelect.replaceChildren(new Option('Не пов’язувати', ''));
+  competitions.forEach((competition) => {
+    eventCompetitionSelect.add(new Option(competition.title, String(competition.id)));
+  });
+  eventCompetitionSelect.value = selectedId ? String(selectedId) : '';
 }
 
 function renderRelatedNewsOptions() {
@@ -228,6 +272,7 @@ function resetEventForm() {
   eventEndInput.value = '';
   eventLocationInput.value = '';
   eventResultsUrlInput.value = '';
+  eventCompetitionSelect.value = '';
   eventRegulationPdfInput.value = '';
   eventRegulationInfo.textContent = 'Файл не додано.';
   removeRegulationCheckbox.checked = false;
@@ -300,6 +345,7 @@ function setEventFormValues(event = null) {
   eventEndInput.value = event.end_date ? event.end_date.replace('Z', '') : '';
   eventLocationInput.value = event.location || '';
   eventResultsUrlInput.value = event.results_url || '';
+  renderEventCompetitionOptions(event.competition_id);
   if (event.regulation_pdf) {
     eventRegulationInfo.textContent = 'Існуючий файл додано.';
     removeRegulationLabel.classList.remove('hidden');
@@ -372,6 +418,7 @@ async function loadCompetitions() {
     }
     competitions = await response.json();
     renderCompetitionsList(competitions);
+    renderEventCompetitionOptions(eventCompetitionSelect.value);
   } catch (error) {
     console.error('Error loading competitions:', error);
     competitionsList.innerHTML = '<div class="empty-state"><h3>Помилка завантаження змагань</h3></div>';
@@ -422,6 +469,17 @@ async function saveCompetition(event) {
   });
 
   const formData = new FormData();
+  const videos = Array.from(competitionVideosList.querySelectorAll('.competition-video-item'))
+    .map((row) => ({
+      title: row.querySelector('.competition-video-title').value.trim(),
+      video_url: row.querySelector('.competition-video-url').value.trim(),
+    }))
+    .filter((video) => video.title || video.video_url);
+  if (videos.some((video) => !video.video_url)) {
+    alert('Для кожного відео вкажіть посилання YouTube.');
+    return;
+  }
+
   formData.append('title', title);
   formData.append('city', city);
   formData.append('category', category);
@@ -430,6 +488,7 @@ async function saveCompetition(event) {
   formData.append('description', description);
   formData.append('weight_categories', JSON.stringify(formWeights));
   formData.append('related_news_ids', JSON.stringify(relatedNews.map((news) => news.id)));
+  formData.append('videos', JSON.stringify(videos));
 
   // Collect deleted weight IDs if editing
   if (activeEditId) {
@@ -475,6 +534,16 @@ addWeightBtn.addEventListener('click', (e) => {
   e.preventDefault();
   weightCategories.push({ weight_name: '', bracket_link: '' });
   renderWeightCategories();
+});
+
+addCompetitionVideoBtn.addEventListener('click', () => {
+  const currentVideos = Array.from(competitionVideosList.querySelectorAll('.competition-video-item'))
+    .map((row) => ({
+      title: row.querySelector('.competition-video-title').value,
+      video_url: row.querySelector('.competition-video-url').value,
+    }));
+  currentVideos.push({ title: '', video_url: '' });
+  renderCompetitionVideos(currentVideos);
 });
 
 addRelatedNewsBtn.addEventListener('click', () => {
@@ -786,6 +855,7 @@ async function saveCalendarEvent(event) {
   formData.append('end_date', endDate);
   formData.append('location', location);
   formData.append('results_url', resultsUrl);
+  formData.append('competition_id', eventCompetitionSelect.value);
   formData.append('description', description);
   formData.append('cancelled', String(eventCancelledInput.checked));
   formData.append('calendar_year_id', calendarYearId);

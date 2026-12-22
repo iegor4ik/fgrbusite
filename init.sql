@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS calendar_years (
 CREATE TABLE IF NOT EXISTS calendar_events (
   id SERIAL PRIMARY KEY,
   calendar_year_id INTEGER NOT NULL REFERENCES calendar_years(id) ON DELETE CASCADE,
+  competition_id INTEGER REFERENCES competitions(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
   event_type TEXT NOT NULL CHECK (event_type IN ('міжнародне', 'національне', 'чемпіонат')),
   start_date TIMESTAMPTZ,
@@ -43,6 +44,15 @@ CREATE TABLE IF NOT EXISTS calendar_events (
   description TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS competition_videos (
+  id SERIAL PRIMARY KEY,
+  competition_id INTEGER NOT NULL REFERENCES competitions(id) ON DELETE CASCADE,
+  title TEXT NOT NULL DEFAULT '',
+  video_url TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS regions (

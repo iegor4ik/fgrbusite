@@ -14,6 +14,8 @@ const relatedNewsSection = document.getElementById('relatedNewsSection');
 const relatedNewsGrid = document.getElementById('relatedNewsGrid');
 const weightCategoriesSection = document.getElementById('weightCategoriesSection');
 const weightCategoriesList = document.getElementById('weightCategoriesList');
+const competitionVideosSection = document.getElementById('competitionVideosSection');
+const competitionVideosGrid = document.getElementById('competitionVideosGrid');
 
 function getIdFromUrl() {
   const params = new URLSearchParams(window.location.search);
@@ -108,6 +110,32 @@ function renderRelatedNews(newsItems) {
     .join('');
 }
 
+function renderVideos(videos) {
+  const validVideos = (videos || []).filter((video) => (
+    /^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}$/.test(video.embed_url || '')
+  ));
+  if (!validVideos.length) {
+    competitionVideosSection.classList.add('hidden');
+    competitionVideosGrid.replaceChildren();
+    return;
+  }
+
+  competitionVideosSection.classList.remove('hidden');
+  competitionVideosGrid.innerHTML = validVideos.map((video, index) => `
+    <article class="competition-video-card">
+      <iframe
+        src="${escapeHtml(video.embed_url)}"
+        title="${escapeHtml(video.title || `Відео змагання ${index + 1}`)}"
+        loading="lazy"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        allowfullscreen
+      ></iframe>
+      ${video.title ? `<h3>${escapeHtml(video.title)}</h3>` : ''}
+    </article>
+  `).join('');
+}
+
 function renderCompetition(competition) {
   loadingState.classList.add('hidden');
   competitionDetails.classList.remove('hidden');
@@ -124,6 +152,7 @@ function renderCompetition(competition) {
 
   renderRelatedNews(competition.related_news);
   renderWeightCategories(competition.weight_categories);
+  renderVideos(competition.videos);
 }
 
 function showError(message) {
